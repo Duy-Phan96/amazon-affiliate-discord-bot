@@ -97,7 +97,7 @@ export class AmazonQueueScheduler {
     const payload: any = item.style === 'MARKDOWN' && item.body
       ? {
           content: this.markdown.render(item.body, result.url),
-          components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Open on Amazon', url: result.url }] }],
+          components: [{ type: 1, components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }] }],
           allowedMentions: NO_MENTIONS,
         }
       : useEmbed
@@ -111,7 +111,7 @@ export class AmazonQueueScheduler {
             }],
             components: [{
               type: 1,
-              components: [{ type: 2, style: 5, label: 'Open on Amazon', url: result.url }],
+              components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }],
             }],
             allowedMentions: NO_MENTIONS,
           }
@@ -119,7 +119,7 @@ export class AmazonQueueScheduler {
             content: useNativePreview
               ? buildSmartAutoCopy(presentation.title, result.url, result.affiliate)
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}\n${presentation.title !== `Amazon product ${result.asin}` ? `**${presentation.title}**\n` : ''}`,
-            components: [{ type: 1, components: [{ type: 2, style: 5, label: 'Open on Amazon', url: result.url }] }],
+            components: [{ type: 1, components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }] }],
             allowedMentions: NO_MENTIONS,
           };
 

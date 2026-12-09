@@ -34,7 +34,7 @@ The project does **not** currently claim production-ready multi-tenant SaaS oper
 ### Product posts
 
 - Convert full Amazon product URLs into affiliate links.
-- Supports Amazon.de, Amazon.com and Amazon.co.uk.
+- Supports Amazon.de, Amazon.com, Amazon.co.uk, Amazon.fr, Amazon.it, Amazon.es, Amazon.com.au and Amazon.co.jp.
 - Uses the tracking ID configured for the **original source marketplace**.
 - Never rewrites an ASIN onto another Amazon marketplace.
 - Manual product posting with optional title, text and presentation style.
@@ -65,6 +65,20 @@ Supported scheduling:
 - maximum: **100 pending posts**
 
 If delivery cannot be confirmed, the bot pauses instead of blindly retrying and risking duplicate posts.
+
+### Recurring Amazon homepage posts
+
+Independent of the product queue and JSON imports. Each English post lists enabled marketplaces with their own saved tracking ID and a visible affiliate disclosure. No API or OneLink required. Only enable stores for which you have actual eligible IDs.
+
+1. Use `/amazon setup` to configure the actual marketplace IDs (for six or more stores, enter one COUNTRY=tracking-id per line).
+2. Review links privately with `/amazon homepage preview`.
+3. Pause the existing Amazon homepage job in GamerHQ Recurring Posts before switching.
+4. Use `/amazon homepage start` with the target channel and the previous interval (1–168 whole hours).
+5. Use `/amazon homepage status` to confirm the schedule and `/amazon homepage pause` to stop it.
+
+The first new post is due after one interval. The bot sends one fresh message per interval, does not delete old messages, persists the schedule in SQLite, and pauses on uncertain delivery. Product queue settings are unchanged. Re-run start to change channel/interval or resume. Pending/disabled stores are not advertised. The bot cannot migrate another bot's private schedule automatically.
+
+Product link buttons read **View on Amazon** on new posts.
 
 ### Markdown post editor
 
@@ -155,6 +169,7 @@ Main Discord command surface:
 - `/amazon post`
 - `/amazon queue manage`
 - `/amazon queue import`
+- `/amazon homepage preview|start|status|pause`
 - `/amazon programs`
 - `/amazon settings`
 - `/amazon setup`

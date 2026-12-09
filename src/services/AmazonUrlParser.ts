@@ -8,7 +8,7 @@ export class AmazonUrlParser {
     const host = url.hostname.toLowerCase();
     if (host === 'amzn.to' || host === 'amzn.eu') throw new UserInputError('Open the short link yourself and paste the full Amazon product URL. Short-link resolution is not available yet.');
     const marketplace = (Object.entries(MARKETPLACES).find(([, m]) => [m.domain, `www.${m.domain}`, `smile.${m.domain}`, `m.${m.domain}`].includes(host))?.[0]) as MarketplaceCode | undefined;
-    if (!marketplace) throw new UserInputError('This version supports Amazon.de, Amazon.com and Amazon.co.uk product links.');
+    if (!marketplace) throw new UserInputError('Use a supported Amazon marketplace: DE, US, UK, FR, IT, ES, AU or JP.');
     const asin = /\/(?:dp|gp\/product|gp\/aw\/d|product)\/([A-Z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1]?.toUpperCase();
     if (!asin) throw new UserInputError('No product ASIN was found. Paste a product detail link, not a search, program or category link.');
     return { marketplace, asin, canonicalUrl: `https://www.${MARKETPLACES[marketplace].domain}/dp/${asin}` };
