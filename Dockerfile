@@ -28,5 +28,9 @@ COPY --from=build /app/node_modules/ ./node_modules/
 COPY --from=build /app/dist/ ./dist/
 COPY --from=build /app/scripts/ ./scripts/
 COPY --from=build /app/.gitignore ./.gitignore
+# Git worktrees may be created under umask 077. Compose runs with a host-specific
+# non-root UID/GID, not necessarily the image node UID. Make only packaged app
+# files readable/traversable without changing mounted data or secret permissions.
+RUN chmod -R a+rX /app
 USER node
 CMD ["node", "dist/index.js"]

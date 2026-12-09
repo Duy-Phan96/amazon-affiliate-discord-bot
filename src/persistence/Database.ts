@@ -49,6 +49,11 @@ export class AppDatabase {
     );
     CREATE INDEX IF NOT EXISTS amazon_post_queue_items_pending
       ON amazon_post_queue_items(queue_id,state,position,id);
+    CREATE TABLE IF NOT EXISTS amazon_homepage_schedules (
+      guild_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, interval_hours INTEGER NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 0, next_run_at INTEGER, generation INTEGER NOT NULL DEFAULT 1,
+      last_result TEXT NOT NULL DEFAULT 'WAITING'
+    );
     CREATE TABLE IF NOT EXISTS link_deliveries (
       guild_id TEXT NOT NULL, event_id TEXT NOT NULL, channel_id TEXT NOT NULL,
       product_key TEXT NOT NULL, state TEXT NOT NULL, message_id TEXT, created_at INTEGER NOT NULL,

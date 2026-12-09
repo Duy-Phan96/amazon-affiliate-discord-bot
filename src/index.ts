@@ -6,6 +6,8 @@ import { DeliveryRepository } from './repositories/DeliveryRepository.js';
 import { AmazonProgramTemplateRepository } from './repositories/AmazonProgramTemplateRepository.js';
 import { AmazonPostQueueRepository } from './repositories/AmazonPostQueueRepository.js';
 import { AmazonQueueScheduler } from './services/AmazonQueueScheduler.js';
+import { AmazonHomepageScheduler } from './services/AmazonHomepageScheduler.js';
+import { AmazonHomepageRepository } from './repositories/AmazonHomepageRepository.js';
 import { AmazonDiscordController } from './discord/AmazonDiscordController.js';
 async function main() {
   const token = process.env.DISCORD_TOKEN;
@@ -18,18 +20,19 @@ async function main() {
   const deliveries = new DeliveryRepository(db);
   const queues = new AmazonPostQueueRepository(db);
   const scheduler = new AmazonQueueScheduler(client, config, queues, deliveries);
-  new AmazonDiscordController(client, config, deliveries, guildId, new AmazonProgramTemplateRepository(db), queues, scheduler).register();
+  const homepage = new AmazonHomepageScheduler(client, config, new AmazonHomepageRepository(db), deliveries, guildId);
+  new AmazonDiscordController(client, config, deliveries, guildId, new AmazonProgramTemplateRepository(db), queues, scheduler, homepage).register();
   client.on('error', () => console.warn(JSON.stringify({ event: 'discord_client_error' })));
   client.once('clientReady', () => {
     if (client.user?.id !== clientId) {
       console.error('Discord token and application ID do not match. Stop and check your local .env.');
       client.destroy(); db.close(); process.exitCode = 1; return;
     }
-    scheduler.start();
+    scheduler.start(); homepage.start();
     console.log(JSON.stringify({ event: 'bot_ready', mode: 'api_free', scope: guildId ? 'test_guild_only' : 'configured_guilds' }));
   });
   let closed = false;
-  const shutdown = () => { if (!closed) { closed = true; scheduler.stop(); client.destroy(); db.close(); } process.exit(0); };
+  const shutdown = () => { if (!closed) { closed = true; scheduler.stop(); homepage.stop(); client.destroy(); db.close(); } process.exit(0); };
   process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);
   try {
     // Registration is an explicit, guild-only operation: npm run commands:register.

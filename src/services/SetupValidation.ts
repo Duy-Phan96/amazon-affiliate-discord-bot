@@ -4,7 +4,7 @@ export class UserInputError extends Error {}
 export function validateSetup(config: SetupConfig): void {
   if (!['BASIC', 'AFFILIATE'].includes(config.productMode)) throw new UserInputError('Choose Basic or Affiliate mode.');
   if (!['OFF', 'REPLY', 'BUTTON'].includes(config.linkMode)) throw new UserInputError('Choose a valid link behavior.');
-  if (!config.marketplaces.length || config.marketplaces.length > 3 || new Set(config.marketplaces).size !== config.marketplaces.length || config.marketplaces.some(m => !Object.hasOwn(MARKETPLACES, m))) throw new UserInputError('Choose supported, unique marketplaces.');
+  if (!config.marketplaces.length || config.marketplaces.length > Object.keys(MARKETPLACES).length || new Set(config.marketplaces).size !== config.marketplaces.length || config.marketplaces.some(m => !Object.hasOwn(MARKETPLACES, m))) throw new UserInputError('Choose supported, unique marketplaces.');
   if (!config.channels.length || config.channels.length > 5 || new Set(config.channels).size !== config.channels.length || config.channels.some(id => !/^\d{17,20}$/.test(id))) throw new UserInputError('Choose one to five text channels.');
   if (config.productMode === 'BASIC' && config.oneLinkDeclared) throw new UserInputError('Basic mode does not use affiliate tracking or OneLink.');
   if (config.productMode === 'AFFILIATE') for (const m of config.marketplaces) {

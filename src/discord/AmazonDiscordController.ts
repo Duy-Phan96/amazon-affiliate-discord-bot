@@ -23,13 +23,14 @@ import { AmazonPostQueueRepository, type QueueItemStyle } from '../repositories/
 import { AmazonQueueScheduler } from '../services/AmazonQueueScheduler.js';
 import { AffiliateMarkdownRenderer } from '../services/AffiliateMarkdownRenderer.js';
 import { parseQueueImportJson } from '../services/QueueImportParser.js';
+import { AmazonHomepageScheduler } from '../services/AmazonHomepageScheduler.js';
 
 type UI = ChatInputCommandInteraction | MessageComponentInteraction | ModalSubmitInteraction;
 type SetupData = { config: SetupConfig; revision: number; channelPage: number };
 type ProductData = { url: string; title: string; note: string; channel?: string; revision: number };
 type ProgramPostData = { programKey: AmazonProgramKey; body: string; templateName: string; channel?: string; revision: number; templateId?: number; channelPage: number };
 type QueueDraftData = { url: string; name: string; body: string; itemId?: number };
-const LABELS = { DE: 'Amazon.de', US: 'Amazon.com', UK: 'Amazon.co.uk' };
+const LABELS = Object.fromEntries(Object.entries(MARKETPLACES).map(([code, market]) => [code, market.domain.replace('amazon', 'Amazon')])) as Record<MarketplaceCode, string>;
 const ONE_LINK = 'https://affiliate-program.amazon.com/help/node/topic/GKHRXG4YEJBTCAFC';
 const DISCLOSURE_GUIDE = 'https://partnernet.amazon.de/help/node/topic/GHQNZAU6669EZS98';
 const DISCLOSURE = '#ad · Affiliate link';
@@ -55,6 +56,7 @@ export class AmazonDiscordController {
     private templates?: AmazonProgramTemplateRepository,
     private queues?: AmazonPostQueueRepository,
     private queueScheduler?: AmazonQueueScheduler,
+    private homepageScheduler?: AmazonHomepageScheduler,
   ) {
     this.links = new ProductLinkService(repo);
     this.programLinks = new AmazonProgramLinkService(repo);
@@ -101,11 +103,12 @@ export class AmazonDiscordController {
     const group = (i.options as any).getSubcommandGroup?.(false) ?? null;
     const sub = i.options.getSubcommand();
     if (group === 'queue') return this.queueCommand(i, sub);
+    if (group === 'homepage') return this.homepageCommand(i, sub);
     if (sub === 'link') {
       const result = this.links.generate(guildId, i.options.getString('url', true).trim());
       const oneLink = this.repo.listMarketplaces(guildId).some(m => m.marketplace === result.marketplace && m.enabled && m.onelink_enabled);
       const content = `**${result.affiliate ? 'Your affiliate link' : 'Your product link'} — only visible to you**\n<${result.url}>\n\n${result.affiliate ? DISCLOSURE : 'Basic mode: no affiliate tag added.'}\n\nSource: ${LABELS[result.marketplace]} · ASIN ${result.asin}\n${oneLink && result.affiliate ? 'OneLink: declared by you; redirection and commission are not verified.' : 'OneLink is not required to generate this link.'}\n\nCopy the link together with its disclosure, or use /amazon product for a reviewed channel post. No public message was sent.`;
-      return this.show(i, content, [buttons(link(result.url, 'Open on Amazon'), link(ONE_LINK, 'OneLink guide'))]);
+      return this.show(i, content, [buttons(link(result.url, 'View on Amazon'), link(ONE_LINK, 'OneLink guide'))]);
     }
     if (sub === 'post') {
       if (!i.channelId || !this.repo.isLinkChannel(guildId, i.channelId)) throw new UserInputError('This channel is not configured for Amazon. Run /amazon setup here first.');
@@ -132,14 +135,14 @@ export class AmazonDiscordController {
               .setURL(result.url)
               .setDescription(escapeMarkdown(presentation.description))
               .setFooter({ text: `${LABELS[result.marketplace]} · ASIN ${result.asin} · No live product data fetched` })],
-            components: [buttons(link(result.url, 'Open on Amazon'))],
+            components: [buttons(link(result.url, 'View on Amazon'))],
             allowedMentions: NO_MENTIONS,
           }
         : {
             content: useNativePreview
               ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate)
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${presentation.title !== `Amazon product ${result.asin}` ? `\n**${escapeMarkdown(presentation.title)}**` : ''}`,
-            components: [buttons(link(result.url, 'Open on Amazon'))],
+            components: [buttons(link(result.url, 'View on Amazon'))],
             allowedMentions: NO_MENTIONS,
           };
       try {
@@ -170,7 +173,7 @@ export class AmazonDiscordController {
     }
     if (sub === 'programs') return this.programsHome(i);
     if (sub === 'settings') return this.settingsView(i);
-    if (sub === 'guide') return this.show(i, '**Affiliate links — no product API needed**\nUse /amazon link url:<full product URL> to get your link privately. Use /amazon product for a preview before a public post. With BUTTON or REPLY enabled, new untagged Amazon links in configured channels receive a bot reply automatically. Already-tagged links are skipped automatically.\n\nAffiliate mode uses your real ID for each original marketplace. Basic mode remains available without a partner account. Only full DE/US/UK product URLs are supported; expand amzn.to / amzn.eu links yourself. A product name alone is not a product lookup.\n\nOneLink is optional and configured with Amazon. A saved declaration does not verify Discord redirection or account approval. No live prices, pictures or deals are fetched. Check that your actual Discord/site usage is accepted by Amazon and provide the separate account/site disclosure.', [buttons(link(ONE_LINK, 'Amazon OneLink guide'), link(DISCLOSURE_GUIDE, 'Why disclose affiliate links?'))]);
+    if (sub === 'guide') return this.show(i, '**Affiliate links — no product API needed**\nUse /amazon link url:<full product URL> to get your link privately. Use /amazon product for a preview before a public post. With BUTTON or REPLY enabled, new untagged Amazon links in configured channels receive a bot reply automatically. Already-tagged links are skipped automatically.\n\nAffiliate mode uses your real ID for each original marketplace. Basic mode remains available without a partner account. Only full DE/US/UK/FR/IT/ES/AU/JP product URLs are supported; expand amzn.to / amzn.eu links yourself. A product name alone is not a product lookup.\n\nOneLink is optional and configured with Amazon. A saved declaration does not verify Discord redirection or account approval. No live prices, pictures or deals are fetched. Check that your actual Discord/site usage is accepted by Amazon and provide the separate account/site disclosure.', [buttons(link(ONE_LINK, 'Amazon OneLink guide'), link(DISCLOSURE_GUIDE, 'Why disclose affiliate links?'))]);
     const g = this.repo.getGuild(guildId);
     const markets = this.repo.listMarketplaces(guildId).filter(m => m.enabled);
     const channels = this.repo.listLinkChannels(guildId);
@@ -233,8 +236,8 @@ export class AmazonDiscordController {
       content = '**Step 1 / 6 — What do you need?**\nAffiliate: turn product URLs into your own affiliate links. No product API is needed.\nBasic: share products without tracking or an Associates account.\nNothing changes until you review and save.';
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('mode')).setPlaceholder('Choose Affiliate or Basic').addOptions({ label: 'Affiliate — my tracking IDs', value: 'AFFILIATE' }, { label: 'Basic — no partner account', value: 'BASIC' })));
     } else if (draft.step === 'marketplaces') {
-      content = '**Step 2 / 6 — Choose marketplaces**\nOnly select stores for which you have a real tracking ID. This release supports DE, US and UK. Product links always stay on their original marketplace.';
-      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('marketplaces')).setPlaceholder('Select marketplaces').setMinValues(1).setMaxValues(3).addOptions(...Object.keys(MARKETPLACES).map(code => ({ label: LABELS[code as MarketplaceCode], value: code, default: c.marketplaces.includes(code as MarketplaceCode) })))));
+      content = '**Step 2 / 6 — Choose marketplaces**\nOnly select stores for which you have a real tracking ID. This release supports DE, US, UK, FR, IT, ES, AU and JP. Product links always stay on their original marketplace.';
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('marketplaces')).setPlaceholder('Select marketplaces').setMinValues(1).setMaxValues(Object.keys(MARKETPLACES).length).addOptions(...Object.keys(MARKETPLACES).map(code => ({ label: LABELS[code as MarketplaceCode], value: code, default: c.marketplaces.includes(code as MarketplaceCode) })))));
     } else if (draft.step === 'tags') {
       content = '**Step 2 / 6 — Your tracking IDs**\nEnter the actual ID for each chosen store. Never change an ID suffix to invent a foreign ID. Do not enter API credentials.';
       rows.push(buttons(button(key('open_tags'), 'Enter tracking IDs', ButtonStyle.Primary)));
@@ -282,11 +285,18 @@ export class AmazonDiscordController {
       draft.step = 'marketplaces';
     } else if (action === 'marketplaces' && i.isStringSelectMenu()) {
       this.setup.requireStep(draft, 'marketplaces');
-      if (!i.values.length || i.values.length > 3 || i.values.some(m => !Object.hasOwn(MARKETPLACES, m))) throw new UserInputError('Choose supported marketplaces.');
+      if (!i.values.length || i.values.length > Object.keys(MARKETPLACES).length || i.values.some(m => !Object.hasOwn(MARKETPLACES, m))) throw new UserInputError('Choose supported marketplaces.');
       c.marketplaces = i.values as MarketplaceCode[];
       draft.step = c.productMode === 'AFFILIATE' ? 'tags' : 'channels';
     } else if (action === 'open_tags' && i.isButton()) {
       this.setup.requireStep(draft, 'tags');
+      if (c.marketplaces.length > 5) {
+        const input = new TextInputBuilder().setCustomId('all_tags').setLabel('One COUNTRY=tracking-id per line')
+          .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000)
+          .setValue(c.marketplaces.map(m => m + '=' + (c.tags[m] ?? '')).join('\n'));
+        return i.showModal(new ModalBuilder().setCustomId(`amazon:setup:${id}:tags`).setTitle('Marketplace tracking IDs')
+          .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input)));
+      }
       return i.showModal(new ModalBuilder().setCustomId(`amazon:setup:${id}:tags`).setTitle('Marketplace tracking IDs').addComponents(...c.marketplaces.map(m => {
         const input = new TextInputBuilder()
           .setCustomId(m)
@@ -300,8 +310,20 @@ export class AmazonDiscordController {
       })));
     } else if (action === 'tags' && i.isModalSubmit()) {
       this.setup.requireStep(draft, 'tags');
-      const tags = Object.fromEntries(c.marketplaces.map(m => [m, i.fields.getTextInputValue(m).trim()]));
-      if (Object.values(tags).some(tag => !/^[A-Za-z0-9][A-Za-z0-9-]{0,96}-\d{2}$/.test(tag))) throw new UserInputError('Enter tracking IDs, such as example-21, not credentials. Restart /amazon setup to try again.');
+      let tags: Partial<Record<MarketplaceCode, string>>;
+      if (c.marketplaces.length > 5) {
+        tags = {};
+        for (const line of i.fields.getTextInputValue('all_tags').split(/\r?\n/).filter(v => v.trim())) {
+          const match = /^([A-Z]{2})\s*=\s*(\S+)\s*$/.exec(line.trim());
+          const market = match?.[1] as MarketplaceCode;
+          if (!match || !c.marketplaces.includes(market) || Object.hasOwn(tags, market)) throw new UserInputError('Use one unique COUNTRY=tracking-id line per selected store.');
+          tags[market] = match[2];
+        }
+        if (c.marketplaces.some(m => !tags[m])) throw new UserInputError('Enter an ID for every selected store.');
+      } else {
+        tags = Object.fromEntries(c.marketplaces.map(m => [m, i.fields.getTextInputValue(m).trim()]));
+      }
+      if (Object.values(tags).some(tag => !/^[A-Za-z0-9][A-Za-z0-9-]{0,96}-\d{2}$/.test(tag ?? ''))) throw new UserInputError('Enter tracking IDs, such as example-21, not credentials. Restart /amazon setup to try again.');
       c.tags = tags;
       draft.step = 'onelink';
     } else if (['onelink_yes', 'onelink_no'].includes(action) && i.isButton()) {
@@ -525,7 +547,7 @@ export class AmazonDiscordController {
             .setDescription(escapeMarkdown(presentation.description))
             .setFooter({ text: `${LABELS[result.marketplace]} · ASIN ${result.asin} · No live product data fetched` })]
         : [];
-      return this.show(i, content, [buttons(link(result.url, 'Open on Amazon'))], embeds);
+      return this.show(i, content, [buttons(link(result.url, 'View on Amazon'))], embeds);
     }
 
     if (sub === 'status') {
@@ -1158,6 +1180,30 @@ export class AmazonDiscordController {
     return this.templateView(i, repo.update(i.guildId!, templateId, { name, body, channelId: current.channel_id }));
   }
 
+  private async homepageCommand(i: ChatInputCommandInteraction, sub: string) {
+    const scheduler = this.homepageScheduler;
+    if (!scheduler) throw new UserInputError('Homepage scheduler is not available in this runtime.');
+    const guildId = i.guildId!;
+    if (sub === 'preview') return this.show(i, scheduler.preview(guildId));
+    if (sub === 'pause') {
+      scheduler.pause(guildId);
+      return this.show(i, 'Amazon homepage posts paused. Product queue unchanged.');
+    }
+    if (sub === 'start') {
+      const channel = i.options.getChannel('channel', true);
+      const hours = i.options.getInteger('interval_hours', true);
+      scheduler.preview(guildId);
+      await this.targetChannel(guildId, channel.id, i.user.id);
+      scheduler.startSchedule(guildId, channel.id, hours);
+      return this.show(i, `Amazon homepage posts enabled in <#${channel.id}> every ${hours}h. First post in ${hours}h. Disable the old recurring post before enabling this schedule.\n\n${scheduler.preview(guildId)}`);
+    }
+    if (sub === 'status') {
+      const row = scheduler.status(guildId);
+      return this.show(i, row ? `**Amazon Homepage Posts**\nStatus: ${row.enabled ? 'Enabled' : 'Paused'}\nChannel: <#${row.channel_id}>\nInterval: ${row.interval_hours}h\nNext: ${row.enabled && row.next_run_at !== null ? '<t:' + Math.floor(row.next_run_at / 1000) + ':R>' : 'Not scheduled'}\nLast result: ${row.last_result}\n\nUse /amazon homepage preview to review current links.` : 'No homepage schedule. Use /amazon homepage preview, then /amazon homepage start.');
+    }
+    throw new UserInputError('Unknown homepage command.');
+  }
+
   private async targetChannel(guildId: string, channelId: string, userId?: string) {
     const channel = await this.client.channels.fetch(channelId);
     if (!channel || channel.type !== ChannelType.GuildText || channel.guildId !== guildId) throw new UserInputError('Choose a text channel in this server.');
@@ -1188,7 +1234,7 @@ export class AmazonDiscordController {
       try {
         const inferredTitle = inferProductTitleFromAmazonUrl(input);
         const content = `${inferredTitle ? `**${escapeMarkdown(inferredTitle)}**\n` : ''}${result.affiliate ? '**Amazon affiliate link**\n' + DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${mode === 'REPLY' ? `\n<${result.url}>` : ''}`;
-        const reply = await m.reply({ content, components: mode === 'BUTTON' ? [buttons(link(result.url, 'Open on Amazon'))] : [], allowedMentions: NO_MENTIONS });
+        const reply = await m.reply({ content, components: mode === 'BUTTON' ? [buttons(link(result.url, 'View on Amazon'))] : [], allowedMentions: NO_MENTIONS });
         this.deliveries.sent(m.guildId, `auto:${m.id}`, reply.id);
       } catch { this.deliveries.unknown(m.guildId, `auto:${m.id}`); console.warn(JSON.stringify({ event: 'link_delivery_unknown', guildId: m.guildId, channelId: m.channelId })); }
       return;

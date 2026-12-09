@@ -33,7 +33,7 @@ describe('private affiliate link command', () => {
   it('keeps the public slash-command surface focused on the main workflows', () => {
     const cmd = amazonCommand.toJSON();
     const names = cmd.options?.map(o => o.name) ?? [];
-    expect(names).toEqual(['post','queue','programs','settings','setup']);
+    expect(names).toEqual(['post','queue','homepage','programs','settings','setup']);
     const queue = cmd.options?.find(o => o.name === 'queue') as any;
     expect(queue.options?.map((o:any) => o.name)).toEqual(['manage','import']);
   });
@@ -67,6 +67,7 @@ describe('automatic replies', () => {
     const payload = m.reply.mock.calls[0][0] as any;
     expect(payload.content).toContain('Affiliate link');
     expect(payload.components[0].toJSON().components[0].url).toBe(PRODUCT + '?tag=test-21');
+    expect(payload.components[0].toJSON().components[0].label).toBe('View on Amazon');
     expect(payload.allowedMentions).toEqual({ parse: [], repliedUser: false }); expect(deliveries.sent).toHaveBeenCalled();
   });
   it('reply mode shows a copyable URL instead of requiring a button', async () => {
