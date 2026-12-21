@@ -1,7 +1,7 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder, ChannelType,
   Client, EmbedBuilder, Events, PermissionFlagsBits, StringSelectMenuBuilder,
-  ModalBuilder, TextInputBuilder, TextInputStyle, escapeMarkdown,
+  ModalBuilder, TextInputBuilder, TextInputStyle, escapeMarkdown, MessageFlags,
   type Interaction, type ChatInputCommandInteraction, type MessageComponentInteraction,
   type ModalSubmitInteraction, type Message, type MessageActionRowComponentBuilder,
 } from 'discord.js';
@@ -21,7 +21,7 @@ import { paginateChannelChoices, type ChannelChoicePage } from '../services/Chan
 import { buildQuickProductPresentation, buildSmartAutoCopy, inferProductTitleFromAmazonUrl } from '../services/ProductUrlPresentation.js';
 import { AmazonPostQueueRepository, type QueueItemStyle } from '../repositories/AmazonPostQueueRepository.js';
 import { AmazonQueueScheduler } from '../services/AmazonQueueScheduler.js';
-import { AffiliateMarkdownRenderer } from '../services/AffiliateMarkdownRenderer.js';
+import { AffiliateMarkdownRenderer, affiliateCta, LOCAL_STORE_HINT } from '../services/AffiliateMarkdownRenderer.js';
 import { parseQueueImportJson } from '../services/QueueImportParser.js';
 import { AmazonHomepageScheduler } from '../services/AmazonHomepageScheduler.js';
 
@@ -31,9 +31,36 @@ type ProductData = { url: string; title: string; note: string; channel?: string;
 type ProgramPostData = { programKey: AmazonProgramKey; body: string; templateName: string; channel?: string; revision: number; templateId?: number; channelPage: number };
 type QueueDraftData = { url: string; name: string; body: string; itemId?: number };
 const LABELS = Object.fromEntries(Object.entries(MARKETPLACES).map(([code, market]) => [code, market.domain.replace('amazon', 'Amazon')])) as Record<MarketplaceCode, string>;
+/** Never prints "undefined": unknown or legacy marketplace codes stored in the database are shown as their raw code. */
+export function marketplaceLabel(code: string): string {
+  return Object.hasOwn(LABELS, code) ? LABELS[code as MarketplaceCode] : `Unknown marketplace (${code || 'empty'})`;
+}
+export function marketplaceFlag(code: string): string {
+  return Object.hasOwn(MARKETPLACES, code) ? MARKETPLACES[code as MarketplaceCode].flag : '❔';
+}
+const LINK_MODE_TEXT: Record<string, string> = {
+  OFF: 'Off — no automatic replies',
+  BUTTON: 'BUTTON — short reply with a "View on Amazon" button',
+  REPLY: 'REPLY — reply with a clickable text link',
+};
 const ONE_LINK = 'https://affiliate-program.amazon.com/help/node/topic/GKHRXG4YEJBTCAFC';
 const DISCLOSURE_GUIDE = 'https://partnernet.amazon.de/help/node/topic/GHQNZAU6669EZS98';
 const DISCLOSURE = '#ad · Affiliate link';
+
+/**
+ * Reply to an Amazon link a member posted (link behavior REPLY / BUTTON). Separate from own posts:
+ * the member's message already shows Amazon's preview, so the reply never repeats the raw URL.
+ * REPLY: clickable text link, no button. BUTTON: short text, the button is the link.
+ */
+export function renderMemberLinkReply(mode: 'REPLY' | 'BUTTON' | string, result: { url: string; affiliate: boolean }, title: string | undefined, localStoreHint: boolean): string {
+  const lines: string[] = [];
+  if (title) lines.push(`**${title}**`);
+  if (mode === 'REPLY') lines.push(`🛒 ${affiliateCta(result.url)}`);
+  else if (!title) lines.push(result.affiliate ? 'Amazon affiliate link' : 'Amazon product link');
+  if (result.affiliate && localStoreHint) lines.push(LOCAL_STORE_HINT);
+  lines.push(result.affiliate ? DISCLOSURE : '-# No affiliate tag added.');
+  return lines.join('\n');
+}
 const NO_MENTIONS = { parse: [] as never[], repliedUser: false };
 const buttons = (...items: ButtonBuilder[]) => new ActionRowBuilder<ButtonBuilder>().addComponents(...items);
 const button = (id: string, text: string, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
@@ -107,7 +134,7 @@ export class AmazonDiscordController {
     if (sub === 'link') {
       const result = this.links.generate(guildId, i.options.getString('url', true).trim());
       const oneLink = this.repo.listMarketplaces(guildId).some(m => m.marketplace === result.marketplace && m.enabled && m.onelink_enabled);
-      const content = `**${result.affiliate ? 'Your affiliate link' : 'Your product link'} — only visible to you**\n<${result.url}>\n\n${result.affiliate ? DISCLOSURE : 'Basic mode: no affiliate tag added.'}\n\nSource: ${LABELS[result.marketplace]} · ASIN ${result.asin}\n${oneLink && result.affiliate ? 'OneLink: declared by you; redirection and commission are not verified.' : 'OneLink is not required to generate this link.'}\n\nCopy the link together with its disclosure, or use /amazon product for a reviewed channel post. No public message was sent.`;
+      const content = `**${result.affiliate ? 'Your affiliate link' : 'Your product link'} — only visible to you**\n<${result.url}>\n\n${result.affiliate ? DISCLOSURE : 'Basic mode: no affiliate tag added.'}\n\nSource: ${marketplaceLabel(result.marketplace)} · ASIN ${result.asin}\n${oneLink && result.affiliate ? 'OneLink: declared by you; redirection and commission are not verified.' : 'OneLink is not required to generate this link.'}\n\nCopy the link together with its disclosure, or use /amazon product for a reviewed channel post. No public message was sent.`;
       return this.show(i, content, [buttons(link(result.url, 'View on Amazon'), link(ONE_LINK, 'OneLink guide'))]);
     }
     if (sub === 'post') {
@@ -134,13 +161,13 @@ export class AmazonDiscordController {
               .setTitle(escapeMarkdown(presentation.title))
               .setURL(result.url)
               .setDescription(escapeMarkdown(presentation.description))
-              .setFooter({ text: `${LABELS[result.marketplace]} · ASIN ${result.asin} · No live product data fetched` })],
+              .setFooter({ text: `${marketplaceLabel(result.marketplace)} · ASIN ${result.asin} · No live product data fetched` })],
             components: [buttons(link(result.url, 'View on Amazon'))],
             allowedMentions: NO_MENTIONS,
           }
         : {
             content: useNativePreview
-              ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate)
+              ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate, this.localStore(i.guildId!, result), i.options.getString('text') ? escapeMarkdown(i.options.getString('text')!) : null)
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${presentation.title !== `Amazon product ${result.asin}` ? `\n**${escapeMarkdown(presentation.title)}**` : ''}`,
             components: [buttons(link(result.url, 'View on Amazon'))],
             allowedMentions: NO_MENTIONS,
@@ -179,15 +206,21 @@ export class AmazonDiscordController {
     const channels = this.repo.listLinkChannels(guildId);
     const programReady = (() => { try { this.programLinks.generate(guildId, 'amazon_visa'); return true; } catch { return false; } })();
     const activeTemplates = this.templates?.activeCount(guildId) ?? 0;
-    const content = `**Amazon Status**\nMode: ${g.product_mode}\nLink behavior: ${g.link_mode}\nMarketplace rule: **Original source link**\nMarketplaces: ${markets.map(m => LABELS[m.marketplace]).join(', ') || 'Not configured'}\nChannels: ${channels.map(c => `<#${c.channel_id}>`).join(', ') || 'Not configured'}\nOneLink: ${markets.some(m => m.onelink_enabled) ? 'Optional Amazon-side setup declared by operator' : 'Optional · not configured'}\nAmazon Programs: ${programReady ? '3 available' : 'Requires Amazon.de Affiliate tracking ID'}\nProgram templates: ${activeTemplates} active\nServer scope: ${this.allowedGuildId ? 'Restricted to this test server' : 'Configured servers'}\n\nAPI access is not required for this version.\nUnresolved delivery attempts: ${this.deliveries.unresolved(guildId)}`;
+    const content = `**Amazon Status**\nMode: ${g.product_mode}\nReplies to member links: ${LINK_MODE_TEXT[g.link_mode] ?? g.link_mode}\nOwn posts (queue, /amazon post, auto): promo text + View on Amazon button\nMarketplace rule: **Original source link**\nMarketplaces: ${markets.map(m => marketplaceLabel(m.marketplace)).join(', ') || 'Not configured'}\nChannels: ${channels.map(c => `<#${c.channel_id}>`).join(', ') || 'Not configured'}\nOneLink: ${markets.some(m => m.onelink_enabled) ? 'Optional Amazon-side setup declared by operator' : 'Optional · not configured'}\nAmazon Programs: ${programReady ? '3 available' : 'Requires Amazon.de Affiliate tracking ID'}\nProgram templates: ${activeTemplates} active\nServer scope: ${this.allowedGuildId ? 'Restricted to this test server' : 'Configured servers'}\n\nAPI access is not required for this version.\nUnresolved delivery attempts: ${this.deliveries.unresolved(guildId)}`;
     return this.show(i, content, [buttons(link(ONE_LINK, 'OneLink setup'), link(DISCLOSURE_GUIDE, 'Disclosure guide'))]);
   }
   private async settingsView(i: UI) {
     const g = this.repo.getGuild(i.guildId!);
     const markets = this.repo.listMarketplaces(i.guildId!).filter(m => m.enabled);
     const channels = this.repo.listLinkChannels(i.guildId!);
+    const affiliate = g.product_mode === 'AFFILIATE';
+    const marketLines = markets.map(m => {
+      const id = affiliate ? (m.affiliate_tag ? `\`${m.affiliate_tag}\`` : '_no tracking ID_') : '_Basic mode, no tag_';
+      const oneLink = affiliate && m.onelink_enabled ? ' · 🌍 OneLink' : '';
+      return `${marketplaceFlag(m.marketplace)} **${marketplaceLabel(m.marketplace)}** — ${id}${oneLink}`;
+    });
     return this.show(i,
-      `**Amazon Settings**\nMode: **${g.product_mode}**\nLink behavior: **${g.link_mode}**\n\n**Marketplace rule**\nProduct links always stay on their original Amazon marketplace. A .de link stays .de, .com stays .com and .co.uk stays .co.uk. This avoids broken cross-marketplace ASIN links.\n\n**Tracking IDs**\n${markets.map(m => `• ${LABELS[m.marketplace]} — ${m.affiliate_tag}`).join('\n') || '_No affiliate IDs configured._'}\n\n**Configured channels**\n${channels.map(row => `• <#${row.channel_id}>`).join('\n') || '_No channels configured._'}\n\nPublic post text is written in English by the bot/templates. Discord's native Amazon preview may still follow the language of the source marketplace.`,
+      `**Amazon Settings**\nMode: **${g.product_mode}**\n\n**Tracking IDs**\n${marketLines.join('\n') || '_No marketplaces configured._'}\n\n**Own posts** (queue, /amazon post, auto posts)\nPromo text, product preview, ${affiliate ? '#ad · Affiliate link, ' : ''}View on Amazon button.${affiliate && markets.some(m => m.onelink_enabled) ? ' OneLink stores show “Opens your local Amazon store”.' : ''}\n\n**Replies to member links**\n${LINK_MODE_TEXT[g.link_mode] ?? g.link_mode}\nChannels: ${channels.map(row => `<#${row.channel_id}>`).join(', ') || '_none_'}\n\n-# Links always stay on their original Amazon marketplace. Change these settings with /amazon setup.`,
       [buttons(link(ONE_LINK, 'OneLink guide'), link(DISCLOSURE_GUIDE, 'Disclosure guide'))],
     );
   }
@@ -257,10 +290,10 @@ export class AmazonDiscordController {
       nav.push(button(key('channels_continue'), 'Continue', ButtonStyle.Success));
       rows.push(buttons(...nav));
     } else if (draft.step === 'behavior') {
-      content = '**Step 5 / 6 — Automatic link replies**\nButtons or replies operate only in your selected channels. Off still allows private link generation and reviewed manual posts. Already-tagged links are skipped automatically. Original member messages stay untouched.';
-      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('behavior')).setPlaceholder('Choose behavior').addOptions({ label: 'Off — manual posts only', value: 'OFF' }, { label: 'Compact Amazon button', value: 'BUTTON' }, { label: 'Reply with affiliate / product link', value: 'REPLY' })));
+      content = '**Step 5 / 6 — Replies to member links**\nWhat should the bot do when a member posts an Amazon link in your selected channels?\nBUTTON: short reply with a View on Amazon button.\nREPLY: reply with a clickable text link.\nOff: no automatic replies.\n\nThis does not change your own posts (queue, /amazon post, auto posts). Those always use promo text and a View on Amazon button. Already-tagged links are skipped. Member messages stay untouched.';
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('behavior')).setPlaceholder('Choose behavior').addOptions({ label: 'Off — no automatic replies', value: 'OFF' }, { label: 'BUTTON — reply with View on Amazon button', value: 'BUTTON' }, { label: 'REPLY — reply with clickable text link', value: 'REPLY' })));
     } else if (draft.step === 'review') {
-      content = `**Step 6 / 6 — Review before saving**\nMode: ${c.productMode}\n${c.marketplaces.map(m => `${LABELS[m]}: ${c.productMode === 'AFFILIATE' ? c.tags[m] : 'No affiliate tag'}`).join('\n')}\nOneLink: ${c.oneLinkDeclared ? 'Operator declaration only' : 'Not used'}\nChannels: ${c.channels.map(v => `<#${v}>`).join(', ')}\nAutomatic replies: ${c.linkMode}\n\n${c.productMode === 'AFFILIATE' ? '**Every affiliate post includes:**\n' + DISCLOSURE + '\n\nBy saving, you confirm you checked the applicable Amazon site/Discord usage and disclosure requirements. This is not verification or approval by Amazon.' : 'No affiliate tracking or commission statement is added. Commercial promotions can still need advertising disclosure.'}\n\nUnselected old channels/marketplaces will be disabled. No Discord channels or member messages are deleted.`;
+      content = `**Step 6 / 6 — Review before saving**\nMode: ${c.productMode}\n${c.marketplaces.map(m => `${LABELS[m]}: ${c.productMode === 'AFFILIATE' ? c.tags[m] : 'No affiliate tag'}`).join('\n')}\nOneLink: ${c.oneLinkDeclared ? 'Operator declaration only' : 'Not used'}\nChannels: ${c.channels.map(v => `<#${v}>`).join(', ')}\nReplies to member links: ${c.linkMode}\n\n${c.productMode === 'AFFILIATE' ? '**Every affiliate post includes:**\n' + DISCLOSURE + '\n\nBy saving, you confirm you checked the applicable Amazon site/Discord usage and disclosure requirements. This is not verification or approval by Amazon.' : 'No affiliate tracking or commission statement is added. Commercial promotions can still need advertising disclosure.'}\n\nUnselected old channels/marketplaces will be disabled. No Discord channels or member messages are deleted.`;
       rows.push(buttons(button(key('save'), 'Save configuration', ButtonStyle.Success), link(DISCLOSURE_GUIDE, 'Disclosure requirements')));
     }
     const nav = [button(key('cancel'), 'Cancel', ButtonStyle.Danger)];
@@ -377,7 +410,7 @@ export class AmazonDiscordController {
     const product = this.links.generate(guildId, data.url);
     const embed = new EmbedBuilder().setTitle(escapeMarkdown(data.title || `Amazon product ${product.asin}`)).setURL(product.url)
       .setDescription(escapeMarkdown(data.note || 'Open Amazon for current product details.'))
-      .setFooter({ text: `${LABELS[product.marketplace]} · ASIN ${product.asin} · Community-written, not API-verified` });
+      .setFooter({ text: `${marketplaceLabel(product.marketplace)} · ASIN ${product.asin} · Community-written, not API-verified` });
     const extra = this.repo.getGuild(guildId).disclosure;
     const content = product.affiliate ? `${DISCLOSURE}${extra ? '\n' + escapeMarkdown(extra.slice(0, 400)) : ''}` : 'Product recommendation · No affiliate tag added by this bot.';
     return { product, payload: { content, embeds: [embed], components: [buttons(link(product.url, 'View on Amazon'))], allowedMentions: NO_MENTIONS } };
@@ -422,6 +455,11 @@ export class AmazonDiscordController {
       return;
     }
     throw new UserInputError('This control is no longer current. Run /amazon product again.');
+  }
+
+  /** Operator declared OneLink for this marketplace, so visitors are sent to their local Amazon store. */
+  private localStore(guildId: string, result: { marketplace: string; affiliate: boolean }): boolean {
+    return result.affiliate && this.repo.listMarketplaces(guildId).some(m => m.marketplace === result.marketplace && !!m.enabled && !!m.onelink_enabled);
   }
 
   private requireQueue(): AmazonPostQueueRepository {
@@ -535,9 +573,9 @@ export class AmazonDiscordController {
       const useEmbed = item.style === 'EMBED';
       const useNativePreview = item.style === 'AUTO';
       const previewBody = item.style === 'MARKDOWN' && item.body
-        ? this.affiliateMarkdown.render(item.body, result.url)
+        ? this.affiliateMarkdown.render(item.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) })
         : useNativePreview
-          ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate)
+          ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate, this.localStore(i.guildId!, result), item.body ? escapeMarkdown(item.body) : null)
           : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${!useEmbed && presentation.title !== `Amazon product ${result.asin}` ? `\n**${escapeMarkdown(presentation.title)}**` : ''}`;
       const content = `**Queue Preview — not published**\nItem: **#${item.id}** · Style: **${item.style}**\n\n${previewBody}`;
       const embeds = useEmbed
@@ -545,7 +583,7 @@ export class AmazonDiscordController {
             .setTitle(escapeMarkdown(presentation.title))
             .setURL(result.url)
             .setDescription(escapeMarkdown(presentation.description))
-            .setFooter({ text: `${LABELS[result.marketplace]} · ASIN ${result.asin} · No live product data fetched` })]
+            .setFooter({ text: `${marketplaceLabel(result.marketplace)} · ASIN ${result.asin} · No live product data fetched` })]
         : [];
       return this.show(i, content, [buttons(link(result.url, 'View on Amazon'))], embeds);
     }
@@ -649,7 +687,7 @@ export class AmazonDiscordController {
   private async queueDraftPreview(i: UI, id: string) {
     const draft = this.queueDrafts.get(id, i.guildId!, i.user.id);
     const result = this.links.generate(i.guildId!, draft.data.url);
-    const rendered = this.affiliateMarkdown.render(draft.data.body, result.url);
+    const rendered = this.affiliateMarkdown.render(draft.data.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) });
     return this.show(i,
       `**Preview — not added to queue**\n${draft.data.name ? `Internal name: **${escapeMarkdown(draft.data.name)}**\n` : ''}\n${rendered}`,
       [
@@ -687,8 +725,8 @@ export class AmazonDiscordController {
     if (item.state !== 'PENDING') throw new UserInputError('This queue item is no longer pending.');
     const result = this.links.generate(i.guildId!, item.url);
     const body = item.style === 'MARKDOWN' && item.body
-      ? this.affiliateMarkdown.render(item.body, result.url)
-      : buildSmartAutoCopy(item.title || inferProductTitleFromAmazonUrl(item.url) || `Amazon product ${result.asin}`, result.url, result.affiliate);
+      ? this.affiliateMarkdown.render(item.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) })
+      : buildSmartAutoCopy(escapeMarkdown(item.title || inferProductTitleFromAmazonUrl(item.url) || `Amazon product ${result.asin}`), result.url, result.affiliate, this.localStore(i.guildId!, result), item.body ? escapeMarkdown(item.body) : null);
     return this.show(i,
       `**Queue Item #${item.id}**\nStyle: **${item.style}**\n\n${body}`,
       [
@@ -1233,8 +1271,9 @@ export class AmazonDiscordController {
       if (!this.deliveries.reserve(m.guildId, `auto:${m.id}`, m.channelId, result.canonicalUrl, 60_000)) return;
       try {
         const inferredTitle = inferProductTitleFromAmazonUrl(input);
-        const content = `${inferredTitle ? `**${escapeMarkdown(inferredTitle)}**\n` : ''}${result.affiliate ? '**Amazon affiliate link**\n' + DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${mode === 'REPLY' ? `\n<${result.url}>` : ''}`;
-        const reply = await m.reply({ content, components: mode === 'BUTTON' ? [buttons(link(result.url, 'View on Amazon'))] : [], allowedMentions: NO_MENTIONS });
+        const content = renderMemberLinkReply(mode, result, inferredTitle ? escapeMarkdown(inferredTitle) : undefined, this.localStore(m.guildId, result));
+        // The member's own message already shows Amazon's preview; suppress a second one on the reply.
+        const reply = await m.reply({ content, components: mode === 'BUTTON' ? [buttons(link(result.url, 'View on Amazon'))] : [], allowedMentions: NO_MENTIONS, flags: MessageFlags.SuppressEmbeds });
         this.deliveries.sent(m.guildId, `auto:${m.id}`, reply.id);
       } catch { this.deliveries.unknown(m.guildId, `auto:${m.id}`); console.warn(JSON.stringify({ event: 'link_delivery_unknown', guildId: m.guildId, channelId: m.channelId })); }
       return;

@@ -24,5 +24,5 @@ export const amazonCommand = new SlashCommandBuilder()
     .addSubcommand(s => s.setName('pause').setDescription('Pause recurring homepage posts'))
     .addSubcommand(s => s.setName('status').setDescription('View homepage schedule status')))
   .addSubcommand(s => s.setName('programs').setDescription('Create and manage Amazon program posts'))
-  .addSubcommand(s => s.setName('settings').setDescription('Tracking IDs, primary marketplace and bot settings'))
+  .addSubcommand(s => s.setName('settings').setDescription('Tracking IDs, OneLink, own posts and member link replies'))
   .addSubcommand(s => s.setName('setup').setDescription('First-time Amazon bot setup'));
