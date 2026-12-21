@@ -32,7 +32,9 @@ describe('smart auto product copy', () => {
     const text = buildSmartAutoCopy('Logitech G305 Gaming Mouse', 'https://www.amazon.de/dp/B0ABCDEF12?tag=test-21', true);
     expect(text).toContain('🖱️ **Logitech G305 Gaming Mouse**');
     expect(text).toContain('Check the current price');
-    expect(text).toContain('👉 **View on Amazon:**');
+    expect(text).toContain('🛒 **[See price & reviews on Amazon](https://www.amazon.de/dp/B0ABCDEF12?tag=test-21)**');
+    expect(text).not.toMatch(/\s https:\/\//);
+    expect(text).not.toContain('Opens your local Amazon store');
     expect(text).toContain('#ad · Affiliate link');
     expect(text).toContain('?tag=test-21');
     expect(text.toLowerCase()).not.toContain('discount');

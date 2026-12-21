@@ -140,7 +140,7 @@ export class AmazonDiscordController {
           }
         : {
             content: useNativePreview
-              ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate)
+              ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate, this.localStore(i.guildId!, result))
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${presentation.title !== `Amazon product ${result.asin}` ? `\n**${escapeMarkdown(presentation.title)}**` : ''}`,
             components: [buttons(link(result.url, 'View on Amazon'))],
             allowedMentions: NO_MENTIONS,
@@ -424,6 +424,11 @@ export class AmazonDiscordController {
     throw new UserInputError('This control is no longer current. Run /amazon product again.');
   }
 
+  /** Operator declared OneLink for this marketplace, so visitors are sent to their local Amazon store. */
+  private localStore(guildId: string, result: { marketplace: string; affiliate: boolean }): boolean {
+    return result.affiliate && this.repo.listMarketplaces(guildId).some(m => m.marketplace === result.marketplace && !!m.enabled && !!m.onelink_enabled);
+  }
+
   private requireQueue(): AmazonPostQueueRepository {
     if (!this.queues) throw new UserInputError('Amazon queue is not available in this runtime.');
     return this.queues;
@@ -535,9 +540,9 @@ export class AmazonDiscordController {
       const useEmbed = item.style === 'EMBED';
       const useNativePreview = item.style === 'AUTO';
       const previewBody = item.style === 'MARKDOWN' && item.body
-        ? this.affiliateMarkdown.render(item.body, result.url)
+        ? this.affiliateMarkdown.render(item.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) })
         : useNativePreview
-          ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate)
+          ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate, this.localStore(i.guildId!, result))
           : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}${!useEmbed && presentation.title !== `Amazon product ${result.asin}` ? `\n**${escapeMarkdown(presentation.title)}**` : ''}`;
       const content = `**Queue Preview — not published**\nItem: **#${item.id}** · Style: **${item.style}**\n\n${previewBody}`;
       const embeds = useEmbed
@@ -649,7 +654,7 @@ export class AmazonDiscordController {
   private async queueDraftPreview(i: UI, id: string) {
     const draft = this.queueDrafts.get(id, i.guildId!, i.user.id);
     const result = this.links.generate(i.guildId!, draft.data.url);
-    const rendered = this.affiliateMarkdown.render(draft.data.body, result.url);
+    const rendered = this.affiliateMarkdown.render(draft.data.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) });
     return this.show(i,
       `**Preview — not added to queue**\n${draft.data.name ? `Internal name: **${escapeMarkdown(draft.data.name)}**\n` : ''}\n${rendered}`,
       [
@@ -687,8 +692,8 @@ export class AmazonDiscordController {
     if (item.state !== 'PENDING') throw new UserInputError('This queue item is no longer pending.');
     const result = this.links.generate(i.guildId!, item.url);
     const body = item.style === 'MARKDOWN' && item.body
-      ? this.affiliateMarkdown.render(item.body, result.url)
-      : buildSmartAutoCopy(item.title || inferProductTitleFromAmazonUrl(item.url) || `Amazon product ${result.asin}`, result.url, result.affiliate);
+      ? this.affiliateMarkdown.render(item.body, result.url, { localStoreHint: this.localStore(i.guildId!, result) })
+      : buildSmartAutoCopy(item.title || inferProductTitleFromAmazonUrl(item.url) || `Amazon product ${result.asin}`, result.url, result.affiliate, this.localStore(i.guildId!, result));
     return this.show(i,
       `**Queue Item #${item.id}**\nStyle: **${item.style}**\n\n${body}`,
       [

@@ -1,4 +1,5 @@
 import { UserInputError } from './SetupValidation.js';
+import { replaceAffiliatePlaceholder } from './AffiliateMarkdownRenderer.js';
 
 const ALLOWED = new Set(['affiliate_link', 'program_name']);
 const PLACEHOLDER = /\{([^{}\s]+)\}/g;
@@ -27,9 +28,8 @@ export class ProgramTemplateRenderer {
 
   render(body: string, values: ProgramTemplateValues): string {
     this.validate(body);
-    let rendered = body
-      .replaceAll('{affiliate_link}', values.affiliateLink)
-      .replaceAll('{program_name}', values.programName);
+    let rendered = replaceAffiliatePlaceholder(body, values.affiliateLink)
+      .replaceAll('{program_name}', () => values.programName);
     rendered = neutralizeMentions(rendered.trim());
     const final = `${rendered}\n\n${PROGRAM_DISCLOSURE}`;
     if (final.length > 2000) throw new UserInputError('Rendered post is too long for one Discord message. Shorten the template.');

@@ -1,4 +1,5 @@
 import { AmazonUrlParser } from './AmazonUrlParser.js';
+import { affiliateCta, LOCAL_STORE_HINT } from './AffiliateMarkdownRenderer.js';
 
 const GENERIC_SEGMENTS = new Set(['dp','product','gp','aw','d']);
 
@@ -60,9 +61,10 @@ function categoryPrompt(title: string): string {
   return 'Check the current price, availability, variants and full product details on Amazon.';
 }
 
-export function buildSmartAutoCopy(title: string, affiliateUrl: string, affiliate = true): string {
+export function buildSmartAutoCopy(title: string, affiliateUrl: string, affiliate = true, localStoreHint = false): string {
   const icon = inferProductIcon(title);
   const heading = title.startsWith('Amazon product ') ? 'Amazon Product' : title;
   const disclosure = affiliate ? '#ad · Affiliate link' : 'Amazon product link';
-  return `${icon} **${heading}**\n${categoryPrompt(heading)}\n👉 **View on Amazon:** ${affiliateUrl}\n${disclosure}`;
+  const hint = affiliate && localStoreHint ? `\n${LOCAL_STORE_HINT}` : '';
+  return `${icon} **${heading}**\n${categoryPrompt(heading)}\n\n🛒 ${affiliateCta(affiliateUrl)}${hint}\n${disclosure}`;
 }

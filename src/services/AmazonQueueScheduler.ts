@@ -92,11 +92,13 @@ export class AmazonQueueScheduler {
     }
 
     const presentation = buildQuickProductPresentation(item.url, item.title, item.body);
+    const localStoreHint = result.affiliate && this.config.listMarketplaces(guildId)
+      .some(m => m.marketplace === result.marketplace && !!m.enabled && !!m.onelink_enabled);
     const useEmbed = item.style === 'EMBED';
     const useNativePreview = item.style === 'AUTO';
     const payload: any = item.style === 'MARKDOWN' && item.body
       ? {
-          content: this.markdown.render(item.body, result.url),
+          content: this.markdown.render(item.body, result.url, { localStoreHint }),
           components: [{ type: 1, components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }] }],
           allowedMentions: NO_MENTIONS,
         }
@@ -117,7 +119,7 @@ export class AmazonQueueScheduler {
           }
         : {
             content: useNativePreview
-              ? buildSmartAutoCopy(presentation.title, result.url, result.affiliate)
+              ? buildSmartAutoCopy(presentation.title, result.url, result.affiliate, localStoreHint)
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}\n${presentation.title !== `Amazon product ${result.asin}` ? `**${presentation.title}**\n` : ''}`,
             components: [{ type: 1, components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }] }],
             allowedMentions: NO_MENTIONS,

@@ -567,6 +567,8 @@ Public affiliate posts use the short disclosure:
 
 `#ad · Affiliate link`
 
+Public posts never show the raw affiliate URL. `{affiliate_link}` becomes clickable text (`**[See price & reviews on Amazon](…)**`), Discord still builds its link preview with the product picture, and the **View on Amazon** button stays. Inside an existing Markdown link (`[text]({affiliate_link})`) the plain URL is used. If OneLink is declared for the marketplace in `/amazon setup`, posts add a small line `🌍 Opens your local Amazon store` above the disclosure.
+
 The operator should also keep the required Amazon Associate statement clearly associated with the relevant site/server/account:
 
 `As an Amazon Associate I earn from qualifying purchases.`
