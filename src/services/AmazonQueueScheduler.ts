@@ -1,5 +1,5 @@
 import {
-  ChannelType, PermissionFlagsBits, type Client,
+  ChannelType, PermissionFlagsBits, escapeMarkdown, type Client,
 } from 'discord.js';
 import { AmazonPostQueueRepository, type AmazonQueueItemRow } from '../repositories/AmazonPostQueueRepository.js';
 import { ConfigRepository } from '../repositories/ConfigRepository.js';
@@ -119,7 +119,7 @@ export class AmazonQueueScheduler {
           }
         : {
             content: useNativePreview
-              ? buildSmartAutoCopy(presentation.title, result.url, result.affiliate, localStoreHint)
+              ? buildSmartAutoCopy(escapeMarkdown(presentation.title), result.url, result.affiliate, localStoreHint, item.body ? escapeMarkdown(item.body) : null)
               : `${result.affiliate ? DISCLOSURE : 'Amazon product link · No affiliate tag added.'}\n${presentation.title !== `Amazon product ${result.asin}` ? `**${presentation.title}**\n` : ''}`,
             components: [{ type: 1, components: [{ type: 2, style: 5, label: 'View on Amazon', url: result.url }] }],
             allowedMentions: NO_MENTIONS,

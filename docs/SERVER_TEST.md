@@ -103,7 +103,7 @@ Dieser Test zeigt die korrekte **Link-Erzeugung**, nicht die Gültigkeit deines 
 
 Poste eine neue normale Nachricht mit einem vollständigen Amazon.de-Produktlink **ohne bereits enthaltenen `tag`-Parameter** im Testkanal. Auch ein gewöhnliches Testmitglied kann das tun.
 
-Erwartung: Der Bot antwortet mit deinem Affiliate-Link und Kennzeichnung; der Originalbeitrag bleibt unverändert. Bei BUTTON steckt die Zieladresse im Button, bei REPLY steht sie im Text. Außerhalb der gewählten Kanäle oder bei OFF folgt keine Antwort. Bots und Webhooks werden ignoriert.
+Erwartung: Der Bot antwortet mit deinem Affiliate-Link und Kennzeichnung; der Originalbeitrag bleibt unverändert. Bei BUTTON steckt die Zieladresse im Button, bei REPLY in einem klickbaren Text-Link (keine rohe URL). Außerhalb der gewählten Kanäle oder bei OFF folgt keine Antwort. Bots und Webhooks werden ignoriert.
 
 Bereits getaggte Links werden absichtlich nicht automatisch neu zugeordnet — auch nicht deine eigenen. Verwende für diesen Test deshalb einen ungetaggten Original-Produktlink. Der ausdrückliche `/amazon link`-Befehl ist davon getrennt und kann auf deine Anforderung einen neuen Link erstellen.
 
