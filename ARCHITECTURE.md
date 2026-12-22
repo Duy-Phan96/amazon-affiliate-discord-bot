@@ -43,6 +43,8 @@ ProductLinkService resolves the current source-market tracking ID
 Discord delivery + DeliveryRepository outcome tracking
 ```
 
+One row in `amazon_post_queues` is one category with its own channel, interval and enabled state. Each server has exactly one default category (`is_default`). Imports are held as an in-memory draft until the operator confirms them, then category, posts and settings are written in one transaction.
+
 Queue items store their source product URL and post content. Affiliate links are generated at preview/publication time. This keeps queued content compatible with tracking-ID changes while avoiding cross-marketplace ASIN rewriting.
 
 Custom intervals are whole-hour values from 1 to 168. Delivery uncertainty pauses automatic progression instead of retrying blindly.

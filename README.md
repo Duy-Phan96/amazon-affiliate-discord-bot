@@ -47,7 +47,7 @@ The recommended scheduling workflow is:
 
 `/amazon queue manage`
 
-The private dashboard provides:
+The private dashboard provides, for the category selected at the top:
 
 - **Add Post**
 - **View Queue**
@@ -55,6 +55,9 @@ The private dashboard provides:
 - **Queue Settings**
 - **Post Next**
 - **Refresh**
+- **New Category**, **Rename Category**, **Delete Category**
+
+**Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
 
 Queued posts are stored in SQLite and survive bot or VPS restarts.
 
@@ -62,7 +65,7 @@ Supported scheduling:
 
 - quick presets: 3h, 6h, 12h, 24h
 - custom whole-hour interval: **1–168 hours**
-- maximum: **100 pending posts**
+- maximum: **100 pending posts per category**
 
 If delivery cannot be confirmed, the bot pauses instead of blindly retrying and risking duplicate posts.
 
@@ -115,6 +118,7 @@ Example:
 ```json
 {
   "version": 1,
+  "category": "Gaming",
   "interval_hours": 3,
   "posts": [
     {
@@ -130,6 +134,8 @@ Example:
   ]
 }
 ```
+
+`category` and `interval_hours` are optional suggestions. After the upload the bot shows a private preview where you choose category, channel and interval. Nothing is saved until you press **Import … Posts**. Files without `category` suggest the default category. The preview warns about texts that seem to claim a price or discount.
 
 This allows a complete API-free workflow:
 
@@ -478,6 +484,8 @@ mapped from:
 ```
 
 The database contains configuration, queue state, program templates and delivery records.
+
+The first start of v0.5 converts the single queue into the default category and keeps all posts, settings and the schedule.
 
 Before schema/deployment changes, create a SQLite backup while the bot is stopped or use an SQLite-safe backup procedure.
 

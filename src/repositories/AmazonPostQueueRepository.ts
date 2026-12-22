@@ -1,9 +1,11 @@
 import { AppDatabase } from '../persistence/Database.js';
 import { UserInputError } from '../services/SetupValidation.js';
+import { DEFAULT_CATEGORY_NAME, MAX_CATEGORIES, MAX_PENDING_PER_CATEGORY, categoryKey, normalizeCategoryName } from '../domain/queueCategory.js';
 
 export type QueueItemStyle = 'AUTO' | 'BUTTON' | 'EMBED' | 'MARKDOWN';
 export type QueueItemState = 'PENDING' | 'SENT' | 'SKIPPED' | 'UNKNOWN';
 
+/** One queue is one category. Every server has one default category. */
 export interface AmazonQueueRow {
   id: number;
   guild_id: string;
@@ -14,7 +16,12 @@ export interface AmazonQueueRow {
   created_by: string;
   created_at: string;
   updated_at: string;
+  name: string;
+  name_key: string;
+  is_default: number;
 }
+export type AmazonCategoryRow = AmazonQueueRow & { pending: number };
+export interface QueueItemInput { url: string; title?: string | null; body?: string | null; style?: QueueItemStyle }
 
 export interface AmazonQueueItemRow {
   id: number;
@@ -32,24 +39,93 @@ export interface AmazonQueueItemRow {
 export class AmazonPostQueueRepository {
   constructor(private database: AppDatabase) {}
 
-  getOrCreate(guildId: string, createdBy: string): AmazonQueueRow {
-    const existing = this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE guild_id=?').get(guildId) as AmazonQueueRow | undefined;
+  /** Without queueId: the default category, created on first use. With queueId: that category of this server. */
+  getOrCreate(guildId: string, createdBy: string, queueId?: number): AmazonQueueRow {
+    if (queueId !== undefined) return this.require(guildId, queueId);
+    const existing = this.get(guildId);
     if (existing) return existing;
     const now = new Date().toISOString();
     const result = this.database.db.prepare(
-      'INSERT INTO amazon_post_queues(guild_id,channel_id,interval_hours,enabled,next_run_at,created_by,created_at,updated_at) VALUES(?,NULL,24,0,NULL,?,?,?)'
-    ).run(guildId, createdBy, now, now);
+      'INSERT INTO amazon_post_queues(guild_id,channel_id,interval_hours,enabled,next_run_at,created_by,created_at,updated_at,name,name_key,is_default) VALUES(?,NULL,24,0,NULL,?,?,?,?,?,1)'
+    ).run(guildId, createdBy, now, now, DEFAULT_CATEGORY_NAME, categoryKey(DEFAULT_CATEGORY_NAME));
     return this.getById(Number(result.lastInsertRowid));
   }
 
-  get(guildId: string): AmazonQueueRow | null {
-    return (this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE guild_id=?').get(guildId) as AmazonQueueRow | undefined) ?? null;
+  get(guildId: string, queueId?: number): AmazonQueueRow | null {
+    const row = queueId === undefined
+      ? this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE guild_id=? AND is_default=1').get(guildId)
+      : this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE guild_id=? AND id=?').get(guildId, queueId);
+    return (row as AmazonQueueRow | undefined) ?? null;
+  }
+
+  private require(guildId: string, queueId?: number): AmazonQueueRow {
+    const queue = this.get(guildId, queueId);
+    if (!queue) throw new UserInputError(queueId === undefined ? 'No Amazon queue exists yet.' : 'This category no longer exists. Open /amazon queue manage again.');
+    return queue;
   }
 
   private getById(id: number): AmazonQueueRow {
     const row = this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE id=?').get(id) as AmazonQueueRow | undefined;
     if (!row) throw new Error('Queue not found');
     return row;
+  }
+
+  listCategories(guildId: string): AmazonCategoryRow[] {
+    return this.database.db.prepare(
+      "SELECT q.*,(SELECT count(*) FROM amazon_post_queue_items i WHERE i.queue_id=q.id AND i.state='PENDING') AS pending FROM amazon_post_queues q WHERE q.guild_id=? ORDER BY q.is_default DESC,q.name_key"
+    ).all(guildId) as AmazonCategoryRow[];
+  }
+
+  findCategory(guildId: string, name: string): AmazonQueueRow | null {
+    return (this.database.db.prepare('SELECT * FROM amazon_post_queues WHERE guild_id=? AND name_key=?').get(guildId, categoryKey(normalizeCategoryName(name))) as AmazonQueueRow | undefined) ?? null;
+  }
+
+  /** New categories start paused and without a channel. */
+  createCategory(guildId: string, createdBy: string, rawName: string): AmazonQueueRow {
+    const name = normalizeCategoryName(rawName);
+    return this.database.db.transaction(() => {
+      this.getOrCreate(guildId, createdBy);
+      if (this.findCategory(guildId, name)) throw new UserInputError('A category with this name already exists.');
+      if (this.listCategories(guildId).length >= MAX_CATEGORIES) throw new UserInputError(`A server can have at most ${MAX_CATEGORIES} categories.`);
+      const now = new Date().toISOString();
+      const result = this.database.db.prepare(
+        'INSERT INTO amazon_post_queues(guild_id,channel_id,interval_hours,enabled,next_run_at,created_by,created_at,updated_at,name,name_key,is_default) VALUES(?,NULL,24,0,NULL,?,?,?,?,?,0)'
+      ).run(guildId, createdBy, now, now, name, categoryKey(name));
+      return this.getById(Number(result.lastInsertRowid));
+    })();
+  }
+
+  renameCategory(guildId: string, queueId: number, rawName: string): AmazonQueueRow {
+    const name = normalizeCategoryName(rawName);
+    const queue = this.require(guildId, queueId);
+    const other = this.findCategory(guildId, name);
+    if (other && other.id !== queue.id) throw new UserInputError('A category with this name already exists.');
+    this.database.db.prepare('UPDATE amazon_post_queues SET name=?,name_key=?,updated_at=? WHERE id=?')
+      .run(name, categoryKey(name), new Date().toISOString(), queue.id);
+    return this.getById(queue.id);
+  }
+
+  /** Removes the category with all of its posts. Published Discord messages and delivery records are not touched. */
+  deleteCategory(guildId: string, queueId: number): void {
+    const queue = this.require(guildId, queueId);
+    if (queue.is_default) throw new UserInputError('The default category cannot be deleted. You can rename or pause it.');
+    this.database.db.transaction(() => {
+      this.database.db.prepare('DELETE FROM amazon_post_queue_items WHERE queue_id=?').run(queue.id);
+      this.database.db.prepare('DELETE FROM amazon_post_queues WHERE id=?').run(queue.id);
+    })();
+  }
+
+  /** Creates the category if needed, adds all posts and applies channel/interval, or changes nothing at all. */
+  importPosts(guildId: string, createdBy: string, target: { queueId: number } | { newName: string }, settings: { channelId: string | null; intervalHours: number }, inputs: QueueItemInput[], now = Date.now()): AmazonQueueRow {
+    return this.database.db.transaction(() => {
+      const before = 'queueId' in target ? this.require(guildId, target.queueId) : this.createCategory(guildId, createdBy, target.newName);
+      this.addMany(guildId, createdBy, inputs, before.id);
+      const queue = this.updateSettings(guildId, createdBy, settings.channelId, settings.intervalHours, before.id);
+      if (queue.enabled && before.interval_hours !== queue.interval_hours) {
+        this.scheduleNext(queue.id, now + queue.interval_hours * 60 * 60 * 1000, true);
+      }
+      return this.getById(queue.id);
+    })();
   }
 
   configure(guildId: string, createdBy: string, channelId: string, intervalHours: number, startAt: number): AmazonQueueRow {
@@ -61,25 +137,24 @@ export class AmazonPostQueueRepository {
     return this.getById(queue.id);
   }
 
-  pause(guildId: string): AmazonQueueRow {
-    const queue = this.get(guildId);
-    if (!queue) throw new UserInputError('No Amazon queue exists yet.');
+  pause(guildId: string, queueId?: number): AmazonQueueRow {
+    const queue = this.require(guildId, queueId);
     this.database.db.prepare('UPDATE amazon_post_queues SET enabled=0,updated_at=? WHERE id=?')
       .run(new Date().toISOString(), queue.id);
     return this.getById(queue.id);
   }
 
-  resume(guildId: string, nextRunAt: number): AmazonQueueRow {
-    const queue = this.get(guildId);
-    if (!queue || !queue.channel_id) throw new UserInputError('Configure the queue with /amazon queue start first.');
+  resume(guildId: string, nextRunAt: number, queueId?: number): AmazonQueueRow {
+    const queue = this.get(guildId, queueId);
+    if (!queue || !queue.channel_id) throw new UserInputError('Choose a posting channel in Queue Settings first.');
     this.database.db.prepare('UPDATE amazon_post_queues SET enabled=1,next_run_at=?,updated_at=? WHERE id=?')
       .run(nextRunAt, new Date().toISOString(), queue.id);
     return this.getById(queue.id);
   }
 
-  updateSettings(guildId: string, createdBy: string, channelId: string | null, intervalHours: number): AmazonQueueRow {
+  updateSettings(guildId: string, createdBy: string, channelId: string | null, intervalHours: number, queueId?: number): AmazonQueueRow {
     this.validateInterval(intervalHours);
-    const queue = this.getOrCreate(guildId, createdBy);
+    const queue = this.getOrCreate(guildId, createdBy, queueId);
     this.database.db.prepare(
       'UPDATE amazon_post_queues SET channel_id=?,interval_hours=?,updated_at=? WHERE id=?'
     ).run(channelId, intervalHours, new Date().toISOString(), queue.id);
@@ -97,10 +172,10 @@ export class AmazonPostQueueRepository {
       .run(nextRunAt, enabled ? 1 : 0, new Date().toISOString(), queueId);
   }
 
-  add(guildId: string, createdBy: string, input: { url: string; title?: string | null; body?: string | null; style?: QueueItemStyle }): AmazonQueueItemRow {
-    const queue = this.getOrCreate(guildId, createdBy);
+  add(guildId: string, createdBy: string, input: QueueItemInput, queueId?: number): AmazonQueueItemRow {
+    const queue = this.getOrCreate(guildId, createdBy, queueId);
     const count = (this.database.db.prepare("SELECT count(*) n FROM amazon_post_queue_items WHERE queue_id=? AND state='PENDING'").get(queue.id) as {n:number}).n;
-    if (count >= 100) throw new UserInputError('The Amazon queue can hold at most 100 pending posts.');
+    if (count >= MAX_PENDING_PER_CATEGORY) throw new UserInputError('A category can hold at most 100 pending posts.');
     const position = ((this.database.db.prepare('SELECT coalesce(max(position),0) p FROM amazon_post_queue_items WHERE queue_id=?').get(queue.id) as {p:number}).p ?? 0) + 1;
     const now = new Date().toISOString();
     const result = this.database.db.prepare(
@@ -109,20 +184,20 @@ export class AmazonPostQueueRepository {
     return this.getItem(guildId, Number(result.lastInsertRowid));
   }
 
-  addMany(guildId: string, createdBy: string, inputs: { url: string; title?: string | null; body?: string | null; style?: QueueItemStyle }[]): AmazonQueueItemRow[] {
-    const existing = this.pending(guildId).length;
-    if (existing + inputs.length > 100) throw new UserInputError(`Import would exceed the 100-post queue limit. Current pending: ${existing}.`);
-    return this.database.db.transaction(() => inputs.map(input => this.add(guildId, createdBy, input)))();
+  addMany(guildId: string, createdBy: string, inputs: QueueItemInput[], queueId?: number): AmazonQueueItemRow[] {
+    const existing = this.pending(guildId, queueId).length;
+    if (existing + inputs.length > MAX_PENDING_PER_CATEGORY) throw new UserInputError(`Import would exceed the limit of 100 pending posts per category. Current pending: ${existing}.`);
+    return this.database.db.transaction(() => inputs.map(input => this.add(guildId, createdBy, input, queueId)))();
   }
 
-  list(guildId: string): AmazonQueueItemRow[] {
-    const queue = this.get(guildId);
+  list(guildId: string, queueId?: number): AmazonQueueItemRow[] {
+    const queue = this.get(guildId, queueId);
     if (!queue) return [];
     return this.database.db.prepare('SELECT * FROM amazon_post_queue_items WHERE queue_id=? ORDER BY position,id').all(queue.id) as AmazonQueueItemRow[];
   }
 
-  pending(guildId: string): AmazonQueueItemRow[] {
-    return this.list(guildId).filter(row => row.state === 'PENDING');
+  pending(guildId: string, queueId?: number): AmazonQueueItemRow[] {
+    return this.list(guildId, queueId).filter(row => row.state === 'PENDING');
   }
 
   nextPendingByQueueId(queueId: number): AmazonQueueItemRow | null {

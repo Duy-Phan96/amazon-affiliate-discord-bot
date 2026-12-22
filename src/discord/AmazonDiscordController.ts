@@ -22,14 +22,18 @@ import { buildQuickProductPresentation, buildSmartAutoCopy, inferProductTitleFro
 import { AmazonPostQueueRepository, type QueueItemStyle } from '../repositories/AmazonPostQueueRepository.js';
 import { AmazonQueueScheduler } from '../services/AmazonQueueScheduler.js';
 import { AffiliateMarkdownRenderer, affiliateCta, LOCAL_STORE_HINT } from '../services/AffiliateMarkdownRenderer.js';
-import { parseQueueImportJson } from '../services/QueueImportParser.js';
+import { parseQueueImportJson, type QueueImportPost } from '../services/QueueImportParser.js';
+import { hasPriceClaim } from '../services/PriceClaimDetector.js';
+import { MAX_CATEGORIES, MAX_CATEGORY_NAME_LENGTH, MAX_PENDING_PER_CATEGORY, normalizeCategoryName } from '../domain/queueCategory.js';
 import { AmazonHomepageScheduler } from '../services/AmazonHomepageScheduler.js';
 
 type UI = ChatInputCommandInteraction | MessageComponentInteraction | ModalSubmitInteraction;
 type SetupData = { config: SetupConfig; revision: number; channelPage: number };
 type ProductData = { url: string; title: string; note: string; channel?: string; revision: number };
 type ProgramPostData = { programKey: AmazonProgramKey; body: string; templateName: string; channel?: string; revision: number; templateId?: number; channelPage: number };
-type QueueDraftData = { url: string; name: string; body: string; itemId?: number };
+type QueueDraftData = { url: string; name: string; body: string; itemId?: number; queueId: number };
+/** queueId: existing category. Without it, newName is created when the import is confirmed. */
+type QueueImportData = { fileName: string; posts: QueueImportPost[]; fileInterval?: number; newName?: string; queueId?: number; channelId: string | null; intervalHours: number };
 const LABELS = Object.fromEntries(Object.entries(MARKETPLACES).map(([code, market]) => [code, market.domain.replace('amazon', 'Amazon')])) as Record<MarketplaceCode, string>;
 /** Never prints "undefined": unknown or legacy marketplace codes stored in the database are shown as their raw code. */
 export function marketplaceLabel(code: string): string {
@@ -71,6 +75,7 @@ export class AmazonDiscordController {
   private products = new DraftStore<ProductData>();
   private programPosts = new DraftStore<ProgramPostData>();
   private queueDrafts = new DraftStore<QueueDraftData>();
+  private queueImports = new DraftStore<QueueImportData>();
   private links: ProductLinkService;
   private programLinks: AmazonProgramLinkService;
   private programRenderer = new ProgramTemplateRenderer();
@@ -106,14 +111,15 @@ export class AmazonDiscordController {
     try {
       if (!i.guildId || !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) throw new UserInputError('Use this in a server where you have Manage Server permission.');
       if (i.isChatInputCommand()) return await this.command(i);
-      const [, kind, id, action] = i.customId.split(':');
+      const [, kind, id, action, scope] = i.customId.split(':');
       if (kind === 'setup') await this.setupAction(i, id, action);
       else if (kind === 'product') await this.productAction(i, id, action);
       else if (kind === 'programs') await this.programsAction(i, id, action);
       else if (kind === 'programpost') await this.programPostAction(i, id, action);
       else if (kind === 'template') await this.templateAction(i, id, action);
       else if (kind === 'templateedit') await this.templateEditAction(i, id, action);
-      else if (kind === 'queue') await this.queueAction(i, id, action);
+      else if (kind === 'queue') await this.queueAction(i, id, action, scope);
+      else if (kind === 'import') await this.queueImportAction(i, id, action);
       else if (kind === 'queuedraft') await this.queueDraftAction(i, id, action);
       else throw new UserInputError('This is an old control. Start the relevant /amazon command again.');
     } catch (error) {
@@ -497,27 +503,18 @@ export class AmazonDiscordController {
         }
       }
 
-      const imported = queues.addMany(guildId, i.user.id, doc.posts.map(post => ({
-        url: post.url,
-        title: post.name ?? null,
-        body: post.markdown,
-        style: 'MARKDOWN' as QueueItemStyle,
-      })));
-
-      if (doc.interval_hours) {
-        const current = queues.getOrCreate(guildId, i.user.id);
-        const updated = queues.updateSettings(guildId, i.user.id, current.channel_id, doc.interval_hours);
-        if (updated.enabled) queues.scheduleNext(updated.id, Date.now() + doc.interval_hours * 60 * 60 * 1000, true);
-      }
-
-      const queue = queues.get(guildId);
-      const rhythm = doc.interval_hours ?? queue?.interval_hours ?? 24;
-      const running = !!queue?.enabled;
-      const channel = queue?.channel_id ? `<#${queue.channel_id}>` : 'not configured yet';
-      return this.show(i,
-        `✅ **Queue import complete**\nImported: **${imported.length} posts**\nPending total: **${queues.pending(guildId).length}**\nInterval: **${rhythm}h**\nChannel: ${channel}\nStatus: **${running ? 'Running' : 'Paused'}**\n\n${running ? 'The imported posts will join the existing schedule automatically.' : 'Open /amazon queue manage, choose the channel if needed, and press Start when you are ready.'}`,
-        [buttons(button('amazon:queue:dashboard:back', 'Open Queue Manager', ButtonStyle.Primary))]
-      );
+      const standard = queues.getOrCreate(guildId, i.user.id);
+      const category = doc.category ? queues.findCategory(guildId, doc.category) : standard;
+      this.queueImports.create(i.id, guildId, i.user.id, 'review', {
+        fileName: attachment.name,
+        posts: doc.posts,
+        fileInterval: doc.interval_hours,
+        newName: category ? undefined : doc.category,
+        queueId: category?.id,
+        channelId: category?.channel_id ?? null,
+        intervalHours: doc.interval_hours ?? category?.interval_hours ?? 24,
+      });
+      return this.queueImportView(i, i.id);
     }
 
     if (sub === 'add') {
@@ -632,27 +629,198 @@ export class AmazonDiscordController {
     throw new UserInputError('Unknown Amazon queue action.');
   }
 
-  private async queueDashboard(i: UI) {
+  private async queueDashboard(i: UI, queueId?: number) {
     const queues = this.requireQueue();
-    const queue = queues.get(i.guildId!);
-    const pending = queues.pending(i.guildId!);
-    const status = queue?.enabled ? 'Running' : 'Paused';
-    const channel = queue?.channel_id ? `<#${queue.channel_id}>` : 'Not configured';
-    const next = queue?.next_run_at ? `<t:${Math.floor(queue.next_run_at / 1000)}:R>` : 'Not scheduled';
-    const primary = buttons(
-      button('amazon:queue:dashboard:add', '➕ Add Post', ButtonStyle.Primary),
-      button('amazon:queue:dashboard:view', '📋 View Queue'),
-      button('amazon:queue:dashboard:toggle', queue?.enabled ? '⏸ Pause' : '▶ Start'),
-    );
-    const secondary = buttons(
-      button('amazon:queue:dashboard:settings', '⚙️ Queue Settings'),
-      button('amazon:queue:dashboard:next', '⏭ Post Next'),
-      button('amazon:queue:dashboard:refresh', '🔄 Refresh'),
-    );
+    const queue = queues.getOrCreate(i.guildId!, i.user.id, queueId);
+    const categories = queues.listCategories(i.guildId!);
+    const pending = queues.pending(i.guildId!, queue.id);
+    const next = queue.enabled && queue.next_run_at ? `<t:${Math.floor(queue.next_run_at / 1000)}:R>` : 'Not scheduled';
+    const select = new StringSelectMenuBuilder()
+      .setCustomId('amazon:queue:category:select')
+      .setPlaceholder('Choose a category')
+      .addOptions(...categories.slice(0, MAX_CATEGORIES).map(row => ({
+        label: row.name,
+        value: String(row.id),
+        description: `${row.enabled ? 'Running' : 'Paused'} · ${row.pending} pending · every ${row.interval_hours}h`,
+        default: row.id === queue.id,
+      })));
     return this.show(i,
-      `**Amazon Queue Manager**\nStatus: **${status}**\nMarketplace: **Original source link**\nChannel: ${channel}\nInterval: **${queue?.interval_hours ?? 24}h**\nPending posts: **${pending.length}**\nNext automatic post: ${next}\n\nUse **Add Post** for a clean Markdown editor. The bot replaces {affiliate_link} when publishing and adds the affiliate disclosure automatically.`,
-      [primary, secondary],
+      `**Amazon Queue Manager**\nCategory: **${escapeMarkdown(queue.name)}**\nStatus: **${queue.enabled ? 'Running' : 'Paused'}**\nMarketplace: **Original source link**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\nPending posts: **${pending.length}**\nNext automatic post: ${next}\n\nEach category has its own channel, interval and Start / Pause. All buttons below apply to the selected category.`,
+      [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select),
+        buttons(
+          button(`amazon:queue:dashboard:add:${queue.id}`, '➕ Add Post', ButtonStyle.Primary),
+          button(`amazon:queue:dashboard:view:${queue.id}`, '📋 View Queue'),
+          button(`amazon:queue:dashboard:toggle:${queue.id}`, queue.enabled ? '⏸ Pause' : '▶ Start'),
+        ),
+        buttons(
+          button(`amazon:queue:dashboard:settings:${queue.id}`, '⚙️ Queue Settings'),
+          button(`amazon:queue:dashboard:next:${queue.id}`, '⏭ Post Next'),
+          button(`amazon:queue:dashboard:refresh:${queue.id}`, '🔄 Refresh'),
+        ),
+        buttons(
+          button('amazon:queue:category:new', '📁 New Category').setDisabled(categories.length >= MAX_CATEGORIES),
+          button(`amazon:queue:category:rename:${queue.id}`, '✏️ Rename Category'),
+          button(`amazon:queue:category:delete:${queue.id}`, '🗑️ Delete Category', ButtonStyle.Danger).setDisabled(!!queue.is_default),
+        ),
+      ],
     );
+  }
+
+  private categoryNameModal(customId: string, title: string, current = '') {
+    const input = new TextInputBuilder()
+      .setCustomId('name').setLabel('Category name')
+      .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(MAX_CATEGORY_NAME_LENGTH)
+      .setPlaceholder('Gaming');
+    if (current) input.setValue(current);
+    return new ModalBuilder().setCustomId(customId).setTitle(title)
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  }
+
+  private intervalModal(customId: string, hours: number) {
+    const input = new TextInputBuilder()
+      .setCustomId('hours')
+      .setLabel('Interval in hours (1–168)')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setMaxLength(3)
+      .setValue(String(hours));
+    return new ModalBuilder().setCustomId(customId).setTitle('Custom Queue Interval')
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  }
+
+  private readInterval(i: ModalSubmitInteraction): number {
+    const hours = Number(i.fields.getTextInputValue('hours').trim());
+    if (!Number.isInteger(hours) || hours < 1 || hours > 168) throw new UserInputError('Enter a whole number from 1 to 168 hours.');
+    return hours;
+  }
+
+  /** Select menu with the channels enabled in /amazon setup, or no row when none are configured. */
+  private async queueChannelRow(guildId: string, customId: string, selected: string | null): Promise<ActionRowBuilder<StringSelectMenuBuilder>[]> {
+    const configured = this.repo.listLinkChannels(guildId).slice(0, 25);
+    if (!configured.length) return [];
+    const guild = await this.client.guilds.fetch(guildId);
+    const options = await Promise.all(configured.map(async row => {
+      const channel = await guild.channels.fetch(row.channel_id).catch(() => null);
+      return {
+        label: channel?.name ? `# ${channel.name}`.slice(0, 100) : row.channel_id,
+        value: row.channel_id,
+        default: selected === row.channel_id,
+      };
+    }));
+    return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder('Choose posting channel').addOptions(...options)
+    )];
+  }
+
+  private async queueImportView(i: UI, id: string) {
+    const { data } = this.queueImports.get(id, i.guildId!, i.user.id);
+    const queues = this.requireQueue();
+    const categories = queues.listCategories(i.guildId!);
+    const target = data.queueId === undefined ? undefined : categories.find(row => row.id === data.queueId);
+    if (data.queueId !== undefined && !target) throw new UserInputError('This category no longer exists. Upload the file again.');
+    const pending = target?.pending ?? 0;
+    const tooMany = pending + data.posts.length > MAX_PENDING_PER_CATEGORY;
+    const noRoom = !target && categories.length >= MAX_CATEGORIES;
+    const claims = data.posts.flatMap((post, index) => hasPriceClaim(post.markdown) ? [index + 1] : []);
+
+    const options = categories.slice(0, data.newName ? MAX_CATEGORIES - 1 : MAX_CATEGORIES).map(row => ({
+      label: row.name,
+      value: String(row.id),
+      description: `${row.pending} of ${MAX_PENDING_PER_CATEGORY} pending · ${row.enabled ? 'Running' : 'Paused'}`,
+      default: row.id === target?.id,
+    }));
+    if (data.newName) options.push({ label: data.newName, value: 'new', description: 'New category · will be created with this import', default: !target });
+
+    const notes: string[] = [];
+    if (tooMany) notes.push(`⛔ **Too many posts:** this category has ${pending} pending and holds at most ${MAX_PENDING_PER_CATEGORY}. Choose another category.`);
+    if (noRoom) notes.push(`⛔ This server already has ${MAX_CATEGORIES} categories. Choose an existing one.`);
+    if (claims.length) notes.push(`⚠️ **Possible price or discount claims** in post ${claims.slice(0, 15).map(n => `#${n}`).join(', ')}${claims.length > 15 ? ` and ${claims.length - 15} more` : ''}. The bot cannot verify prices. Please check these texts.`);
+    if (!data.channelId) notes.push(this.repo.listLinkChannels(i.guildId!).length ? 'ℹ️ No channel chosen yet. You can also choose it later in Queue Settings.' : 'ℹ️ No channels configured yet. Add one in /amazon setup.');
+    notes.push(target?.enabled ? '▶ This category is running. The new posts join its schedule.' : '⏸ This category is paused. Nothing is posted until you press Start.');
+
+    const names = data.posts.slice(0, 3).map(post => `• ${escapeMarkdown(post.name || inferProductTitleFromAmazonUrl(post.url) || 'Amazon product').slice(0, 90)}`);
+    if (data.posts.length > 3) names.push(`… and ${data.posts.length - 3} more`);
+    const quick = [3, 6, 12, 24];
+    return this.show(i,
+      `**Import Preview — nothing saved yet**\nFile: **${escapeMarkdown(data.fileName).slice(0, 100)}** · **${data.posts.length} posts**\n${names.join('\n')}\n\nCategory: **${escapeMarkdown(target?.name ?? data.newName!)}**${target ? '' : ' (new)'}\nChannel: ${data.channelId ? `<#${data.channelId}>` : 'Not configured'}\nInterval: **${data.intervalHours}h**\n\n${notes.join('\n')}`,
+      [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder().setCustomId(`amazon:import:${id}:category`).setPlaceholder('Choose a category').addOptions(...options)),
+        ...await this.queueChannelRow(i.guildId!, `amazon:import:${id}:channel`, data.channelId),
+        buttons(
+          ...quick.map(hours => button(`amazon:import:${id}:h${hours}`, `Every ${hours}h`, data.intervalHours === hours ? ButtonStyle.Primary : ButtonStyle.Secondary)),
+          button(`amazon:import:${id}:custom`, 'Custom Interval', quick.includes(data.intervalHours) ? ButtonStyle.Secondary : ButtonStyle.Primary),
+        ),
+        buttons(
+          button(`amazon:import:${id}:save`, `Import ${data.posts.length} Posts`, ButtonStyle.Success).setDisabled(tooMany || noRoom),
+          button(`amazon:import:${id}:newcategory`, '📁 New Category').setDisabled(categories.length >= MAX_CATEGORIES),
+          button(`amazon:import:${id}:cancel`, 'Cancel', ButtonStyle.Danger),
+        ),
+      ],
+    );
+  }
+
+  private async queueImportAction(i: MessageComponentInteraction | ModalSubmitInteraction, id: string, action: string) {
+    const { data } = this.queueImports.get(id, i.guildId!, i.user.id);
+    const queues = this.requireQueue();
+    const useCategory = (queueId: number) => {
+      const row = queues.getOrCreate(i.guildId!, i.user.id, queueId);
+      data.queueId = row.id;
+      data.channelId = row.channel_id;
+      data.intervalHours = data.fileInterval ?? row.interval_hours;
+    };
+    const useNewCategory = (name: string) => {
+      data.newName = name;
+      data.queueId = undefined;
+      data.channelId = null;
+      data.intervalHours = data.fileInterval ?? 24;
+    };
+
+    if (action === 'cancel') {
+      this.queueImports.remove(id);
+      return this.show(i, 'Import cancelled. Nothing was saved.', [buttons(button('amazon:queue:dashboard:back', 'Open Queue Manager', ButtonStyle.Primary))]);
+    }
+    if (action === 'category' && i.isStringSelectMenu()) {
+      if (i.values[0] !== 'new') useCategory(Number(i.values[0]));
+      else if (data.newName) useNewCategory(data.newName);
+      return this.queueImportView(i, id);
+    }
+    if (action === 'channel' && i.isStringSelectMenu()) {
+      const channelId = i.values[0];
+      if (!this.repo.isLinkChannel(i.guildId!, channelId)) throw new UserInputError('That channel is not configured for Amazon.');
+      await this.targetChannel(i.guildId!, channelId, i.user.id);
+      data.channelId = channelId;
+      return this.queueImportView(i, id);
+    }
+    if (/^h(3|6|12|24)$/.test(action) && i.isButton()) {
+      data.intervalHours = Number(action.slice(1));
+      return this.queueImportView(i, id);
+    }
+    if (action === 'custom') {
+      if (!i.isModalSubmit()) return i.showModal(this.intervalModal(`amazon:import:${id}:custom`, data.intervalHours));
+      data.intervalHours = this.readInterval(i);
+      return this.queueImportView(i, id);
+    }
+    if (action === 'newcategory') {
+      if (!i.isModalSubmit()) return i.showModal(this.categoryNameModal(`amazon:import:${id}:newcategory`, 'New Category'));
+      const name = normalizeCategoryName(i.fields.getTextInputValue('name'));
+      const existing = queues.findCategory(i.guildId!, name);
+      if (existing) useCategory(existing.id);
+      else useNewCategory(name);
+      return this.queueImportView(i, id);
+    }
+    if (action === 'save' && i.isButton()) {
+      const queue = queues.importPosts(i.guildId!, i.user.id,
+        data.queueId === undefined ? { newName: data.newName! } : { queueId: data.queueId },
+        { channelId: data.channelId, intervalHours: data.intervalHours },
+        data.posts.map(post => ({ url: post.url, title: post.name ?? null, body: post.markdown, style: 'MARKDOWN' as QueueItemStyle })));
+      this.queueImports.remove(id);
+      return this.show(i,
+        `✅ **Queue import complete**\nCategory: **${escapeMarkdown(queue.name)}**\nImported: **${data.posts.length} posts**\nPending total: **${queues.pending(i.guildId!, queue.id).length}**\nInterval: **${queue.interval_hours}h**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nStatus: **${queue.enabled ? 'Running' : 'Paused'}**\n\n${queue.enabled ? 'The imported posts join the existing schedule automatically.' : 'Open the Queue Manager and press Start when you are ready.'}`,
+        [buttons(button(`amazon:queue:dashboard:back:${queue.id}`, 'Open Queue Manager', ButtonStyle.Primary))]);
+    }
+    throw new UserInputError('This import control is no longer current. Upload the file again.');
   }
 
   private queuePostModal(id: string, draft?: QueueDraftData) {
@@ -700,9 +868,11 @@ export class AmazonDiscordController {
     );
   }
 
-  private async queueListView(i: UI) {
-    const pending = this.requireQueue().pending(i.guildId!);
-    if (!pending.length) return this.show(i, '**Amazon Queue**\nNo pending posts.', [buttons(button('amazon:queue:dashboard:back', 'Back'))]);
+  private async queueListView(i: UI, queueId?: number) {
+    const queue = this.requireQueue().getOrCreate(i.guildId!, i.user.id, queueId);
+    const pending = this.requireQueue().pending(i.guildId!, queue.id);
+    const back = button(`amazon:queue:dashboard:back:${queue.id}`, 'Back');
+    if (!pending.length) return this.show(i, `**Queued Posts — ${escapeMarkdown(queue.name)}**\nNo pending posts.`, [buttons(back)]);
     const select = new StringSelectMenuBuilder()
       .setCustomId('amazon:queue:item:select')
       .setPlaceholder('Choose a queued post')
@@ -712,10 +882,10 @@ export class AmazonDiscordController {
         description: `#${item.id} · ${item.style}`.slice(0, 100),
       })));
     return this.show(i,
-      `**Queued Posts**\nPending: **${pending.length}**\nSelect a post to preview, edit or remove it.`,
+      `**Queued Posts — ${escapeMarkdown(queue.name)}**\nPending: **${pending.length}**\nSelect a post to preview, edit or remove it.`,
       [
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select),
-        buttons(button('amazon:queue:dashboard:back', 'Back')),
+        buttons(back),
       ],
     );
   }
@@ -735,77 +905,61 @@ export class AmazonDiscordController {
           button(`amazon:queue:${item.id}:remove`, 'Remove', ButtonStyle.Danger),
           button(`amazon:queue:${item.id}:skip`, 'Skip'),
         ),
-        buttons(button('amazon:queue:dashboard:view', 'Back to Queue')),
+        buttons(button(`amazon:queue:dashboard:view:${item.queue_id}`, 'Back to Queue')),
       ],
     );
   }
 
-  private async queueSettingsView(i: UI) {
-    const queues = this.requireQueue();
-    const queue = queues.getOrCreate(i.guildId!, i.user.id);
-    const configured = this.repo.listLinkChannels(i.guildId!);
-    const guild = await this.client.guilds.fetch(i.guildId!);
-    const options = [];
-    for (const row of configured.slice(0, 25)) {
-      const channel = await guild.channels.fetch(row.channel_id).catch(() => null);
-      options.push({
-        label: channel?.name ? `# ${channel.name}`.slice(0, 100) : row.channel_id,
-        value: row.channel_id,
-        default: queue.channel_id === row.channel_id,
-      });
-    }
-    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
-    if (options.length) {
-      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId('amazon:queue:settings:channel')
-          .setPlaceholder('Choose posting channel')
-          .addOptions(...options)
-      ));
-    }
+  private async queueSettingsView(i: UI, queueId?: number) {
+    const queue = this.requireQueue().getOrCreate(i.guildId!, i.user.id, queueId);
+    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = await this.queueChannelRow(i.guildId!, `amazon:queue:settings:channel:${queue.id}`, queue.channel_id);
     rows.push(buttons(
-      button('amazon:queue:settings:3', 'Every 3h', queue.interval_hours === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      button('amazon:queue:settings:6', 'Every 6h', queue.interval_hours === 6 ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      button('amazon:queue:settings:12', 'Every 12h', queue.interval_hours === 12 ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      button('amazon:queue:settings:24', 'Every 24h', queue.interval_hours === 24 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      button(`amazon:queue:settings:3:${queue.id}`, 'Every 3h', queue.interval_hours === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      button(`amazon:queue:settings:6:${queue.id}`, 'Every 6h', queue.interval_hours === 6 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      button(`amazon:queue:settings:12:${queue.id}`, 'Every 12h', queue.interval_hours === 12 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      button(`amazon:queue:settings:24:${queue.id}`, 'Every 24h', queue.interval_hours === 24 ? ButtonStyle.Primary : ButtonStyle.Secondary),
     ));
     rows.push(buttons(
-      button('amazon:queue:settings:custom', 'Custom Interval', ButtonStyle.Primary),
-      button('amazon:queue:settings:current', 'Use this channel'),
-      button('amazon:queue:dashboard:back', 'Back'),
+      button(`amazon:queue:settings:custom:${queue.id}`, 'Custom Interval', ButtonStyle.Primary),
+      button(`amazon:queue:settings:current:${queue.id}`, 'Use this channel'),
+      button(`amazon:queue:dashboard:back:${queue.id}`, 'Back'),
     ));
     return this.show(i,
-      `**Queue Settings**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\nChoose a quick interval or set any whole number from **1–168 hours**.`,
+      `**Queue Settings — ${escapeMarkdown(queue.name)}**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\nChoose a quick interval or set any whole number from **1–168 hours**.`,
       rows,
     );
   }
 
-  private async queueAction(i: MessageComponentInteraction | ModalSubmitInteraction, id: string, action: string) {
+  private async queueAction(i: MessageComponentInteraction | ModalSubmitInteraction, id: string, action: string, scope?: string) {
     const queues = this.requireQueue();
+    // Controls from before v0.5 carry no category and mean the default one.
+    const queueId = scope === undefined ? undefined : Number(scope);
+
+    if (id === 'category') return this.queueCategoryAction(i, action, queueId);
 
     if (id === 'dashboard') {
       if (action === 'add' && i.isButton()) {
         const draftId = i.id;
-        const draft = this.queueDrafts.create(draftId, i.guildId!, i.user.id, 'details', { url: '', name: '', body: '' });
+        const draft = this.queueDrafts.create(draftId, i.guildId!, i.user.id, 'details', { url: '', name: '', body: '', queueId: queues.getOrCreate(i.guildId!, i.user.id, queueId).id });
         return i.showModal(this.queuePostModal(draftId, draft.data));
       }
-      if (action === 'view') return this.queueListView(i);
-      if (action === 'settings') return this.queueSettingsView(i);
-      if (action === 'refresh' || action === 'back') return this.queueDashboard(i);
+      if (action === 'view') return this.queueListView(i, queueId);
+      if (action === 'settings') return this.queueSettingsView(i, queueId);
+      if (action === 'refresh' || action === 'back') return this.queueDashboard(i, queueId);
       if (action === 'next') {
-        const result = await this.requireQueueScheduler().runNow(i.guildId!);
-        if (result === 'SENT') return this.queueDashboard(i);
-        if (result === 'EMPTY') throw new UserInputError('The queue has no pending posts.');
+        const result = await this.requireQueueScheduler().runNow(i.guildId!, queueId);
+        if (result === 'SENT') return this.queueDashboard(i, queueId);
+        if (result === 'EMPTY') throw new UserInputError('Nothing to post. Check that this category has pending posts and a channel.');
         throw new UserInputError('Delivery could not be confirmed. The queue was paused to prevent duplicates.');
       }
       if (action === 'toggle') {
-        const queue = queues.getOrCreate(i.guildId!, i.user.id);
-        if (queue.enabled) queues.pause(i.guildId!);
+        const queue = queues.getOrCreate(i.guildId!, i.user.id, queueId);
+        if (queue.enabled) queues.pause(i.guildId!, queue.id);
         else {
-          if (!queue.channel_id) return this.queueSettingsView(i);
-          queues.resume(i.guildId!, Date.now() + queue.interval_hours * 60 * 60 * 1000);
+          if (!queue.channel_id) return this.queueSettingsView(i, queue.id);
+          queues.resume(i.guildId!, Date.now() + queue.interval_hours * 60 * 60 * 1000, queue.id);
         }
-        return this.queueDashboard(i);
+        return this.queueDashboard(i, queue.id);
       }
     }
 
@@ -814,46 +968,32 @@ export class AmazonDiscordController {
     }
 
     if (id === 'settings') {
-      const current = queues.getOrCreate(i.guildId!, i.user.id);
+      const current = queues.getOrCreate(i.guildId!, i.user.id, queueId);
       if (action === 'channel' && i.isStringSelectMenu()) {
         const channelId = i.values[0];
         if (!this.repo.isLinkChannel(i.guildId!, channelId)) throw new UserInputError('That channel is not configured for Amazon.');
         await this.targetChannel(i.guildId!, channelId, i.user.id);
-        queues.updateSettings(i.guildId!, i.user.id, channelId, current.interval_hours);
-        return this.queueSettingsView(i);
+        queues.updateSettings(i.guildId!, i.user.id, channelId, current.interval_hours, current.id);
+        return this.queueSettingsView(i, current.id);
       }
       if (['3','6','12','24'].includes(action) && i.isButton()) {
         const hours = Number(action);
-        const updated = queues.updateSettings(i.guildId!, i.user.id, current.channel_id, hours);
+        const updated = queues.updateSettings(i.guildId!, i.user.id, current.channel_id, hours, current.id);
         if (updated.enabled) queues.scheduleNext(updated.id, Date.now() + hours * 60 * 60 * 1000, true);
-        return this.queueSettingsView(i);
+        return this.queueSettingsView(i, current.id);
       }
-      if (action === 'custom' && i.isButton()) {
-        const input = new TextInputBuilder()
-          .setCustomId('hours')
-          .setLabel('Interval in hours (1–168)')
-          .setStyle(TextInputStyle.Short)
-          .setRequired(true)
-          .setMaxLength(3)
-          .setValue(String(current.interval_hours));
-        return i.showModal(new ModalBuilder()
-          .setCustomId('amazon:queue:settings:custom')
-          .setTitle('Custom Queue Interval')
-          .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input)));
-      }
+      if (action === 'custom' && i.isButton()) return i.showModal(this.intervalModal(`amazon:queue:settings:custom:${current.id}`, current.interval_hours));
       if (action === 'custom' && i.isModalSubmit()) {
-        const raw = i.fields.getTextInputValue('hours').trim();
-        const hours = Number(raw);
-        if (!Number.isInteger(hours) || hours < 1 || hours > 168) throw new UserInputError('Enter a whole number from 1 to 168 hours.');
-        const updated = queues.updateSettings(i.guildId!, i.user.id, current.channel_id, hours);
+        const hours = this.readInterval(i);
+        const updated = queues.updateSettings(i.guildId!, i.user.id, current.channel_id, hours, current.id);
         if (updated.enabled) queues.scheduleNext(updated.id, Date.now() + hours * 60 * 60 * 1000, true);
-        return this.queueSettingsView(i);
+        return this.queueSettingsView(i, current.id);
       }
       if (action === 'current' && i.isButton()) {
         if (!i.channelId || !this.repo.isLinkChannel(i.guildId!, i.channelId)) throw new UserInputError('This channel is not configured for Amazon.');
         await this.targetChannel(i.guildId!, i.channelId, i.user.id);
-        queues.updateSettings(i.guildId!, i.user.id, i.channelId, current.interval_hours);
-        return this.queueSettingsView(i);
+        queues.updateSettings(i.guildId!, i.user.id, i.channelId, current.interval_hours, current.id);
+        return this.queueSettingsView(i, current.id);
       }
     }
 
@@ -867,19 +1007,53 @@ export class AmazonDiscordController {
           name: item.title ?? '',
           body: item.style === 'MARKDOWN' && item.body ? item.body : `**${item.title || inferProductTitleFromAmazonUrl(item.url) || 'Amazon product'}**\n\n{affiliate_link}`,
           itemId: item.id,
+          queueId: item.queue_id,
         });
         return i.showModal(this.queuePostModal(draftId, draft.data));
       }
       if (action === 'remove' && i.isButton()) {
+        const item = queues.getItem(i.guildId!, itemId);
         queues.remove(i.guildId!, itemId);
-        return this.queueListView(i);
+        return this.queueListView(i, item.queue_id);
       }
       if (action === 'skip' && i.isButton()) {
+        const item = queues.getItem(i.guildId!, itemId);
         queues.skip(i.guildId!, itemId);
-        return this.queueListView(i);
+        return this.queueListView(i, item.queue_id);
       }
     }
 
+    throw new UserInputError('This queue control is no longer current. Open /amazon queue manage again.');
+  }
+
+  private async queueCategoryAction(i: MessageComponentInteraction | ModalSubmitInteraction, action: string, queueId?: number) {
+    const queues = this.requireQueue();
+    if (action === 'select' && i.isStringSelectMenu()) return this.queueDashboard(i, Number(i.values[0]));
+    if (action === 'new') {
+      if (!i.isModalSubmit()) return i.showModal(this.categoryNameModal('amazon:queue:category:new', 'New Category'));
+      const created = queues.createCategory(i.guildId!, i.user.id, i.fields.getTextInputValue('name'));
+      // Straight to the settings: a new category still needs its channel and interval.
+      return this.queueSettingsView(i, created.id);
+    }
+    const queue = queues.getOrCreate(i.guildId!, i.user.id, queueId);
+    if (action === 'rename') {
+      if (!i.isModalSubmit()) return i.showModal(this.categoryNameModal(`amazon:queue:category:rename:${queue.id}`, 'Rename Category', queue.name));
+      queues.renameCategory(i.guildId!, queue.id, i.fields.getTextInputValue('name'));
+      return this.queueDashboard(i, queue.id);
+    }
+    if (action === 'delete' && i.isButton()) {
+      const pending = queues.pending(i.guildId!, queue.id).length;
+      return this.show(i,
+        `**Delete category ${escapeMarkdown(queue.name)}?**\nIts **${pending} pending posts** are deleted too. This cannot be undone. Messages already published in Discord stay.`,
+        [buttons(
+          button(`amazon:queue:category:confirmdelete:${queue.id}`, 'Delete Category', ButtonStyle.Danger),
+          button(`amazon:queue:dashboard:back:${queue.id}`, 'Keep Category'),
+        )]);
+    }
+    if (action === 'confirmdelete' && i.isButton()) {
+      queues.deleteCategory(i.guildId!, queue.id);
+      return this.queueDashboard(i);
+    }
     throw new UserInputError('This queue control is no longer current. Open /amazon queue manage again.');
   }
 
@@ -887,7 +1061,7 @@ export class AmazonDiscordController {
     const draft = this.queueDrafts.get(id, i.guildId!, i.user.id);
     if (action === 'cancel') {
       this.queueDrafts.remove(id);
-      return this.queueDashboard(i);
+      return this.queueDashboard(i, draft.data.queueId);
     }
     if (action === 'edit' && i.isButton()) {
       return i.showModal(this.queuePostModal(id, draft.data));
@@ -918,12 +1092,12 @@ export class AmazonDiscordController {
           title: draft.data.name || null,
           body: draft.data.body,
           style: 'MARKDOWN',
-        });
+        }, draft.data.queueId);
       }
       this.queueDrafts.remove(id);
       return this.show(i,
-        `✅ **Added to queue**\nItem: **#${item.id}**\nPending posts: **${queues.pending(i.guildId!).length}**`,
-        [buttons(button('amazon:queue:dashboard:back', 'Back to Queue Manager', ButtonStyle.Primary))]
+        `✅ **${draft.data.itemId ? 'Changes saved' : 'Added to queue'}**\nItem: **#${item.id}**\nPending posts: **${queues.pending(i.guildId!, item.queue_id).length}**`,
+        [buttons(button(`amazon:queue:dashboard:back:${item.queue_id}`, 'Back to Queue Manager', ButtonStyle.Primary))]
       );
     }
     throw new UserInputError('This queue draft is no longer current.');

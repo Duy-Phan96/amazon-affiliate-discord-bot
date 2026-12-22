@@ -43,20 +43,24 @@ export class AmazonQueueScheduler {
     this.running = true;
     try {
       for (const queue of this.queues.dueQueues(this.now())) {
-        await this.runQueue(queue.guild_id, false);
+        // One broken category (e.g. a deleted channel) must not stop the others.
+        try { await this.runQueue(queue.guild_id, false, queue.id); }
+        catch { console.warn(JSON.stringify({ event: 'queue_run_failed', guildId: queue.guild_id, queueId: queue.id })); }
       }
     } finally {
       this.running = false;
     }
   }
 
-  async runNow(guildId: string): Promise<'SENT' | 'EMPTY' | 'UNKNOWN'> {
-    return this.runQueue(guildId, true);
+  async runNow(guildId: string, queueId?: number): Promise<'SENT' | 'EMPTY' | 'UNKNOWN'> {
+    return this.runQueue(guildId, true, queueId);
   }
 
-  private async runQueue(guildId: string, manual: boolean): Promise<'SENT' | 'EMPTY' | 'UNKNOWN'> {
-    const queue = this.queues.get(guildId);
+  private async runQueue(guildId: string, manual: boolean, queueId?: number): Promise<'SENT' | 'EMPTY' | 'UNKNOWN'> {
+    const queue = this.queues.get(guildId, queueId);
     if (!queue || !queue.channel_id) return 'EMPTY';
+    // Paused or deleted while another category was being published.
+    if (!manual && !queue.enabled) return 'EMPTY';
     const item = this.queues.nextPendingByQueueId(queue.id);
     if (!item) {
       this.queues.scheduleNext(queue.id, null, false);
