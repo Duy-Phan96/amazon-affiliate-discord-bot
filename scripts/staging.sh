@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Staging copy of the bot on the same VPS as the live bot. See docs/STAGING.md.
-# Own folder, Discord application, server, database, image and Compose project.
-# Reads two IDs and the Git remote from the live installation; never writes there.
+# Runs the SAME Discord bot a second time for a staging server. See docs/STAGING.md.
+# Live keeps handling only the production server, this container only the staging
+# server, with its own code version, database, image and Compose project.
+# The token is used from the live .env and never copied or printed.
 set -euo pipefail
 
 LIVE_DIR="${LIVE_DIR:-/opt/amazon-affiliate}"
@@ -10,6 +11,7 @@ DEFAULT_BRANCH="claude/queue-categories"
 PROJECT="amazon-affiliate-staging"
 APP="$STAGING_DIR/app"
 ENV_FILE="$STAGING_DIR/.env"
+LIVE_ENV="$LIVE_DIR/.env"
 OVERRIDE="$STAGING_DIR/compose.override.yaml"
 
 say() { printf '\n%s\n' "$*"; }
@@ -30,15 +32,15 @@ compose() {
 # The folder owner holds the GitHub access; root does not.
 as_owner() { sudo -H -u "$OWNER" "$@"; }
 
-ask_id() {
-  local label="$1" live_key="$2" value
+ask_staging_server() {
+  local value
   while true; do
-    read -r -p "$label: " value || die "Eingabe abgebrochen."
+    read -r -p 'Server-ID des Staging-Servers: ' value || die "Eingabe abgebrochen."
     value="${value//[[:space:]]/}"
     if [[ ! "$value" =~ ^[0-9]{17,20}$ ]]; then
-      echo "Das ist keine Discord-ID (17 bis 20 Ziffern). Bitte nochmal." >&2
-    elif [[ "$value" == "$(env_value "$LIVE_DIR/.env" "$live_key")" ]]; then
-      echo "Diese ID gehört zum Live-Bot. Staging braucht eine eigene." >&2
+      echo "Das ist keine Server-ID (17 bis 20 Ziffern). Bitte nochmal." >&2
+    elif [[ "$value" == "$(env_value "$LIVE_ENV" DISCORD_GUILD_ID)" ]]; then
+      echo "Das ist der Production-Server. Bitte die ID des Staging-Servers eingeben." >&2
     else
       printf '%s' "$value"
       return
@@ -46,37 +48,43 @@ ask_id() {
   done
 }
 
+# Without a server ID the live bot answers on every server, so both containers
+# would react on the staging server.
+check_live() {
+  [[ -d "$LIVE_DIR/app/.git" && -f "$LIVE_ENV" ]] || die "Live-Installation unter $LIVE_DIR nicht gefunden."
+  [[ "$(env_value "$LIVE_ENV" DISCORD_GUILD_ID)" =~ ^[0-9]{17,20}$ ]] \
+    || die "In $LIVE_ENV fehlt DISCORD_GUILD_ID. Der Live-Bot muss auf den Production-Server beschränkt sein, sonst antworten auf Staging beide."
+}
+
 require_setup() {
+  check_live
   [[ -f "$ENV_FILE" && -f "$OVERRIDE" && -d "$APP/.git" ]] || die "Staging ist noch nicht eingerichtet. Starte: amazon-staging setup"
 }
 
-write_env() {
-  local client_id guild_id token uid gid
-  say "Die Werte kommen aus der NEUEN Test-Anwendung und dem Test-Server."
-  client_id="$(ask_id 'Application ID der Test-Anwendung' DISCORD_CLIENT_ID)"
-  guild_id="$(ask_id 'Server-ID des Test-Servers' DISCORD_GUILD_ID)"
-  read -r -s -p 'Bot-Token der Test-Anwendung (Eingabe bleibt unsichtbar): ' token || die "Eingabe abgebrochen."
-  echo
-  token="${token//[[:space:]]/}"
-  [[ "$token" =~ ^[A-Za-z0-9._-]{50,}$ ]] || die "Das sieht nicht nach einem Bot-Token aus. Starte setup nochmal."
-
+write_config() {
+  local guild_id uid gid
+  guild_id="$(ask_staging_server)"
   uid="$(id -u "$OWNER")"; gid="$(id -g "$OWNER")"
   if [[ "$uid" == 0 ]]; then uid=1000; gid=1000; fi
   mkdir -p "$STAGING_DIR/data"
   chown "$uid:$gid" "$STAGING_DIR/data"
   chmod 700 "$STAGING_DIR/data"
 
+  # "environment" beats every env_file, so the production server ID from the live
+  # .env can never reach this container. Limited restarts: a crash loop could use up
+  # Discord's daily login limit, and Discord then resets the shared token.
   cat > "$OVERRIDE" <<YAML
 services:
   bot:
     image: amazon-affiliate:staging
+    env_file:
+      - $LIVE_ENV
+    environment:
+      DISCORD_GUILD_ID: "$guild_id"
+    restart: "on-failure:3"
 YAML
   # Written last and in one step: this file marks the setup as complete.
-  (
-    umask 077
-    printf 'DISCORD_TOKEN=%s\nDISCORD_CLIENT_ID=%s\nDISCORD_GUILD_ID=%s\nBOT_UID=%s\nBOT_GID=%s\n' \
-      "$token" "$client_id" "$guild_id" "$uid" "$gid" > "$ENV_FILE.new"
-  )
+  printf 'DISCORD_GUILD_ID=%s\nBOT_UID=%s\nBOT_GID=%s\n' "$guild_id" "$uid" "$gid" > "$ENV_FILE.new"
   mv "$ENV_FILE.new" "$ENV_FILE"
 }
 
@@ -91,26 +99,26 @@ checkout_branch() {
 deploy() {
   say "Baue Staging-Version (kann ein paar Minuten dauern)"
   compose build bot
-  say "Registriere /amazon auf dem Test-Server"
+  say "Registriere /amazon auf dem Staging-Server"
   compose run --rm --no-deps bot npm run commands:register \
-    || die "Registrierung fehlgeschlagen. Ist der Bot auf dem Test-Server, und passen Token, Application ID und Server-ID zusammen? Werte neu eingeben: amazon-staging setup"
+    || die "Registrierung fehlgeschlagen. Ist der Bot schon auf dem Staging-Server und die Server-ID richtig? Neu eingeben: amazon-staging setup"
   compose up -d --no-build --force-recreate bot
   local logs
   for _ in $(seq 1 30); do
     logs="$(compose logs --tail=50 bot 2>/dev/null || true)"
     if [[ "$logs" == *bot_ready* ]]; then
-      say "FERTIG: Staging läuft (bot_ready), Stand $(cat "$STAGING_DIR/branch"). Der Live-Bot wurde nicht verändert."
+      say "FERTIG: Staging läuft (bot_ready), Stand $(cat "$STAGING_DIR/branch"). Production wurde nicht verändert."
       return
     fi
     sleep 2
   done
   compose logs --tail=20 bot
-  die "Der Bot meldet kein bot_ready. Ist Message Content Intent in der Test-Anwendung an? Danach: amazon-staging update"
+  die "Der Bot meldet auf Staging kein bot_ready. Production läuft unverändert weiter."
 }
 
 cmd_setup() {
   local branch="${1:-$DEFAULT_BRANCH}" remote answer
-  [[ -d "$LIVE_DIR/app/.git" && -f "$LIVE_DIR/.env" ]] || die "Live-Installation unter $LIVE_DIR nicht gefunden."
+  check_live
   OWNER="$(stat -c %U "$LIVE_DIR/app/.git")"
   if [[ ! -d "$APP/.git" ]]; then
     remote="$(as_owner git -C "$LIVE_DIR/app" remote get-url origin)"
@@ -120,14 +128,14 @@ cmd_setup() {
   fi
   answer=n
   if [[ -f "$ENV_FILE" ]]; then
-    read -r -p 'Zugangsdaten für Staging sind schon da. Behalten? [J/n] ' answer || die "Eingabe abgebrochen."
+    read -r -p 'Ein Staging-Server ist schon eingetragen. Behalten? [J/n] ' answer || die "Eingabe abgebrochen."
   fi
-  if [[ "$answer" == [nN]* ]]; then write_env; fi
+  if [[ "$answer" == [nN]* ]]; then write_config; fi
 
   # View Channel, Send Messages, Embed Links, Read Message History (as in test-support.mjs).
-  say "Öffne diesen Link im Browser und füge den Test-Bot zum Test-Server hinzu:"
-  echo "https://discord.com/oauth2/authorize?client_id=$(env_value "$ENV_FILE" DISCORD_CLIENT_ID)&guild_id=$(env_value "$ENV_FILE" DISCORD_GUILD_ID)&disable_guild_select=true&integration_type=0&scope=bot+applications.commands&permissions=84992"
-  read -r -p 'Bot ist auf dem Test-Server? Dann Enter drücken. ' answer || die "Eingabe abgebrochen."
+  say "Öffne diesen Link im Browser und füge deinen Bot zum Staging-Server hinzu:"
+  echo "https://discord.com/oauth2/authorize?client_id=$(env_value "$LIVE_ENV" DISCORD_CLIENT_ID)&guild_id=$(env_value "$ENV_FILE" DISCORD_GUILD_ID)&disable_guild_select=true&integration_type=0&scope=bot+applications.commands&permissions=84992"
+  read -r -p 'Bot ist auf dem Staging-Server? Dann Enter drücken. ' answer || die "Eingabe abgebrochen."
   checkout_branch "$branch"
   deploy
 }

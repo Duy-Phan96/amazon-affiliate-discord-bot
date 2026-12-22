@@ -1,20 +1,26 @@
-# Staging: neue Versionen auf einem Test-Server prüfen
+# Staging: neue Versionen auf einem zweiten Server prüfen
 
-Staging ist eine zweite, getrennte Kopie des Bots auf demselben VPS. Neue Versionen laufen zuerst dort und gehen erst danach live.
+Derselbe Discord-Bot ist auf dem Production-Server und auf dem Staging-Server. Auf dem VPS laufen dafür zwei Container mit demselben Token. Jeder reagiert nur auf seinen Server (`DISCORD_GUILD_ID`) und hat seinen eigenen Code-Stand. So laufen neue Funktionen zuerst nur auf Staging.
 
-| | Live | Staging |
+| | Production | Staging |
 | --- | --- | --- |
+| Discord-Anwendung und Token | dieselbe | dieselbe (aus der Live-`.env` gelesen, nicht kopiert) |
+| Discord-Server | Production-Server | Staging-Server |
 | Ordner | `/opt/amazon-affiliate` | `/opt/amazon-affiliate-staging` |
-| Discord-Anwendung und Server | die echten | eigene Test-Anwendung, eigener Test-Server |
 | Datenbank | `data/amazon.sqlite` | eigene, startet leer |
-| Compose-Projekt | `amazon-affiliate` | `amazon-affiliate-staging` |
-| Image | `amazon-affiliate:server-test` | `amazon-affiliate:staging` |
+| Compose-Projekt / Image | `amazon-affiliate` / `server-test` | `amazon-affiliate-staging` / `staging` |
 
-`compose.vps.yaml` nennt fest das Live-Projekt. Staging deshalb **nur** über das Skript bedienen, nicht mit eigenen `docker compose`-Befehlen im Staging-Ordner.
+Discord erlaubt mehrere gleichzeitige Verbindungen desselben Bots ([Gateway-Doku](https://docs.discord.com/developers/events/gateway)). Name, Bild und Token sind gemeinsam: Eine Änderung daran betrifft beide Server.
+
+Wichtig:
+
+- In der Live-`.env` muss `DISCORD_GUILD_ID` gesetzt bleiben, sonst antworten auf Staging beide Container. Das Skript prüft das.
+- `compose.vps.yaml` nennt fest das Live-Projekt. Staging deshalb **nur** über das Skript bedienen.
+- Nach einem Absturz startet Staging höchstens dreimal neu, damit eine kaputte Testversion nicht das gemeinsame Login-Limit bei Discord aufbraucht. Nach einem VPS-Neustart: `amazon-staging start`.
 
 ## Einmalig einrichten
 
-Voraussetzung: ein Test-Server und eine eigene Discord-Anwendung mit aktiviertem **Message Content Intent**. Als root:
+Als root:
 
 ```bash
 cd /opt/amazon-affiliate/app
@@ -28,7 +34,7 @@ install -m 755 /tmp/amazon-staging /usr/local/bin/amazon-staging
 amazon-staging setup
 ```
 
-Das Skript fragt Application ID, Server-ID und Token ab (der Token bleibt unsichtbar), zeigt den Einladungslink, baut die Version, registriert `/amazon` auf dem Test-Server und startet den Bot. IDs des Live-Bots lehnt es ab. Der Token liegt nur in `/opt/amazon-affiliate-staging/.env`, lesbar nur für root.
+Das Skript fragt die Server-ID des Staging-Servers ab, zeigt den Einladungslink, baut die Version, registriert `/amazon` auf dem Staging-Server und startet den Container. Production wird dabei nicht verändert oder neu gestartet.
 
 ## Bedienen
 
@@ -38,6 +44,6 @@ Das Skript fragt Application ID, Server-ID und Token ab (der Token bleibt unsich
 | `amazon-staging update <branch>` | anderen Branch testen |
 | `amazon-staging stop` / `start` | Staging anhalten / wieder starten |
 | `amazon-staging logs` / `status` | letzte Logzeilen / laufender Branch und Container |
-| `amazon-staging setup` | Zugangsdaten neu eingeben |
+| `amazon-staging setup` | anderen Staging-Server eintragen |
 
-Die Staging-Datenbank bleibt bei Updates erhalten. Zum Testen in `/amazon setup` den Modus **Basic — no partner account** wählen, dann stehen in Testposts keine Affiliate-Tags.
+Die Staging-Datenbank bleibt bei Updates erhalten. Zum Testen in `/amazon setup` den Modus **Basic — no partner account** wählen, dann stehen in Testposts keine Affiliate-Tags. Ist eine Version auf Staging geprüft, geht sie wie gewohnt über den Live-Ordner auf Production.
