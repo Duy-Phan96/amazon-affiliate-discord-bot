@@ -51,3 +51,7 @@ The stacked branch `feat/amazon-programs-foundation` adds the next API-free feat
 Commission/bounty values are not runtime constants. OneLink remains optional information only.
 
 Recurring schedules are still deferred. This programs branch must pass CI and live Discord testing before it is merged into the VPS test branch.
+
+## Queue categories (v0.5.0)
+
+Implemented without API: categories with their own channel, interval and Start / Pause, category management in `/amazon queue manage`, optional `category` in import files, and an import preview with confirmation. Covered by automated tests with a fake Discord client; a live Discord walkthrough is still open.

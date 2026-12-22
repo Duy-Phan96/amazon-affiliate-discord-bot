@@ -1,4 +1,5 @@
 import { UserInputError } from './SetupValidation.js';
+import { normalizeCategoryName } from '../domain/queueCategory.js';
 
 export interface QueueImportPost {
   url: string;
@@ -7,6 +8,8 @@ export interface QueueImportPost {
 }
 export interface QueueImportDocument {
   version: 1;
+  /** Optional suggestion; the operator confirms the category in Discord. */
+  category?: string;
   interval_hours?: number;
   posts: QueueImportPost[];
 }
@@ -22,6 +25,7 @@ export function parseQueueImportJson(raw: string): QueueImportDocument {
   if (obj.interval_hours !== undefined && (!Number.isInteger(obj.interval_hours) || Number(obj.interval_hours) < 1 || Number(obj.interval_hours) > 168)) {
     throw new UserInputError('interval_hours must be a whole number from 1 to 168.');
   }
+  const category = obj.category === undefined ? undefined : normalizeCategoryName(obj.category);
   const posts = obj.posts.map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new UserInputError(`Post #${index + 1} is invalid.`);
     const post = entry as Record<string, unknown>;
@@ -33,5 +37,5 @@ export function parseQueueImportJson(raw: string): QueueImportDocument {
     if (name && name.length > 80) throw new UserInputError(`Post #${index + 1} name is too long.`);
     return { url, markdown, ...(name ? { name } : {}) };
   });
-  return { version: 1, ...(obj.interval_hours ? { interval_hours: Number(obj.interval_hours) } : {}), posts };
+  return { version: 1, ...(category ? { category } : {}), ...(obj.interval_hours ? { interval_hours: Number(obj.interval_hours) } : {}), posts };
 }

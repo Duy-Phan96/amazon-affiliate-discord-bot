@@ -12,9 +12,9 @@ The easiest workflow is:
 2. Write the Discord post text yourself or use an AI assistant to prepare it.
 3. Put multiple products into one JSON file.
 4. Upload that file with `/amazon queue import`.
-5. Review the queue with `/amazon queue manage`.
-6. Choose the Discord channel and posting interval.
-7. Start the queue.
+5. Choose category, channel and interval in the private preview, then press **Import … Posts**.
+6. Review the queue with `/amazon queue manage`.
+7. Press **Start** for the category.
 
 The bot then publishes the queued posts automatically at the configured interval.
 
@@ -25,6 +25,7 @@ Example:
 ```json
 {
   "version": 1,
+  "category": "Gaming",
   "interval_hours": 3,
   "posts": [
     {
@@ -45,13 +46,36 @@ Upload the file in Discord with:
 
 `/amazon queue import`
 
-The bot validates every entry before importing it. A queue can hold up to **100 pending posts**.
+The bot validates every entry and then shows a private preview. Nothing is saved until you confirm. Each category can hold up to **100 pending posts**.
+
+## Categories
+
+Use one file per topic, for example `gaming.json` and `anime.json`. The file name does not matter; the `category` field suggests the category, and you can still change it in the preview. If the category does not exist yet, the import creates it.
+
+Every category has its own channel, interval and Start / Pause. A new category starts paused. Manage categories with `/amazon queue manage`:
+
+- the menu at the top selects the category
+- **New Category**, **Rename Category** and **Delete Category** manage it
+- deleting a category also deletes its pending posts, after a confirmation
+
+## Adding channels
+
+1. Go to the channel in Discord.
+2. Open `/amazon queue manage` there and press **📢 Channels**.
+3. Press **➕ Add this channel**.
+
+The channel then appears in **Queue Settings** and in the import preview. **➕ Add this channel** inside Queue Settings also selects it for the open category. This never turns on replies to member links.
+
+## Files without a category
+
+Files without `category` still work and suggest the default category.
 
 ## Supported JSON fields
 
 ### Top level
 
 - `version`: currently `1`
+- `category`: optional category name, up to 40 characters; upper and lower case do not matter
 - `interval_hours`: optional whole number from **1 to 168**
 - `posts`: list of posts to add to the queue (up to **100** in one import)
 
@@ -139,6 +163,8 @@ Without Creators API access, the bot can still:
 - continue the queue after bot/VPS restarts
 
 ## What the bot should not invent without the API
+
+The import preview warns when a text seems to contain a price or discount claim. This is a simple text check, so please still read your texts.
 
 Without verified product data, automated posts should not claim:
 
