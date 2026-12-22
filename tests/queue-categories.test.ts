@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelType } from 'discord.js';
+import { ConfigRepository } from '../src/repositories/ConfigRepository.js';
 import { AppDatabase } from '../src/persistence/Database.js';
 import { AmazonPostQueueRepository } from '../src/repositories/AmazonPostQueueRepository.js';
 import { DeliveryRepository } from '../src/repositories/DeliveryRepository.js';
@@ -187,13 +188,12 @@ describe('scheduler', () => {
 
 describe('Discord flow', () => {
   function app() {
-    const repo = {
-      getProductMode: () => 'AFFILIATE', isMarketplaceEnabled: () => true, getTag: () => 'test-20', listMarketplaces: () => [],
-      listLinkChannels: () => [{ channel_id: CH_A }], isLinkChannel: (_g: string, c: string) => c === CH_A,
-    };
+    const repo = new ConfigRepository(db);
+    repo.saveSetup(GUILD, { productMode: 'AFFILIATE', marketplaces: ['US'], tags: { US: 'test-20' }, oneLinkDeclared: false, channels: [CH_A], linkMode: 'REPLY' }, repo.getGuild(GUILD).revision);
     // CH_B is deliberately not enabled in /amazon setup; HIDDEN is a private channel the bot cannot see.
     const allowed = { has: () => true };
-    const client = { channels: { fetch: async (id: string) => {
+    const client = { guilds: { fetch: async () => ({ channels: { fetch: async (id?: string) => id ? { name: `ch-${id[0]}` }
+      : new Map([CH_A, CH_B].map((c, n) => [c, { id: c, name: `ch-${n}`, type: ChannelType.GuildText, rawPosition: n }])) } }) }, channels: { fetch: async (id: string) => {
       if (id === HIDDEN) throw Object.assign(new Error('Missing Access'), { code: 50001 });
       return { id, type: ChannelType.GuildText, guildId: GUILD, permissionsFor: () => id === READ_ONLY ? { has: () => false } : allowed,
         guild: { members: { fetchMe: async () => ({}), fetch: async () => ({ permissions: allowed }) } } };
@@ -202,12 +202,14 @@ describe('Discord flow', () => {
     // Serialising runs discord.js' own validation (option counts, label lengths, default selections).
     const view = (payload: any) => ({ content: payload.content as string, rows: (payload.components ?? []).map((row: any) => row.toJSON().components) });
     const base = { guildId: GUILD, user: { id: USER }, memberPermissions: { has: () => true }, deferred: false, replied: false };
-    const press = async (customId: string, extra: { values?: string[]; fields?: Record<string, string> } = {}) => {
+    const press = async (customId: string, extra: { values?: string[]; fields?: Record<string, string>; channelId?: string } = {}) => {
       const update = vi.fn(async (_p: any) => undefined), reply = vi.fn(async (_p: any) => undefined), showModal = vi.fn(async (_m: any) => undefined);
-      await controller.handle({ ...base, id: `i${Math.random()}`, customId, values: extra.values, update, reply, showModal,
+      const i: any = { ...base, id: `i${Math.random()}`, customId, channelId: extra.channelId ?? CH_A, values: extra.values, update, reply, showModal,
         fields: { getTextInputValue: (key: string) => extra.fields?.[key] ?? '' },
         isChatInputCommand: () => false, isMessageComponent: () => !extra.fields, isModalSubmit: () => !!extra.fields, isFromMessage: () => true,
-        isButton: () => !extra.fields && !extra.values, isStringSelectMenu: () => !!extra.values && !customId.includes(':channel'), isChannelSelectMenu: () => !!extra.values && customId.includes(':channel') });
+        isButton: () => !extra.fields && !extra.values, isStringSelectMenu: () => !!extra.values && !customId.includes(':search'), isChannelSelectMenu: () => !!extra.values && customId.includes(':search'),
+        deferUpdate: async () => { i.deferred = true; }, editReply: update };
+      await controller.handle(i);
       if (showModal.mock.calls.length) return { modal: showModal.mock.calls[0][0].toJSON(), content: '', rows: [] };
       return view((update.mock.calls[0] ?? reply.mock.calls[0])[0]);
     };
@@ -215,10 +217,10 @@ describe('Discord flow', () => {
       if (file) vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(file))));
       const reply = vi.fn(async (_p: any) => undefined);
       await controller.handle({ ...base, id: 'imp1', commandName: 'amazon', reply, isChatInputCommand: () => true, isMessageComponent: () => false, isModalSubmit: () => false,
-        options: { getSubcommandGroup: () => 'queue', getSubcommand: () => sub, getAttachment: () => ({ size: 10, name, url: 'https://cdn.test/f' }) } });
+        channelId: CH_A, options: { getSubcommandGroup: () => sub === 'setup' ? null : 'queue', getSubcommand: () => sub, getAttachment: () => ({ size: 10, name, url: 'https://cdn.test/f' }) } });
       return view(reply.mock.calls[0][0]);
     };
-    return { press, command };
+    return { press, command, repo };
   }
   const find = (view: { rows: any[][] }, id: string) => view.rows.flat().find((c: any) => c.custom_id === id);
 
@@ -289,17 +291,61 @@ describe('Discord flow', () => {
     expect((await press(`amazon:queue:dashboard:refresh:${id}`)).content).toContain('no longer exists');
   });
 
-  it('offers every text channel, independent of /amazon setup, and checks permissions on selection', async () => {
-    const { press } = app();
+  it('Add this channel saves the current channel and selects it for the category, without enabling member replies', async () => {
+    const { press, repo } = app();
     const id = queues.createCategory(GUILD, USER, 'Anime').id;
-    const settings = await press(`amazon:queue:dashboard:settings:${id}`);
-    expect(find(settings, `amazon:queue:settings:channel:${id}`)).toMatchObject({ type: 8, channel_types: [ChannelType.GuildText] });
-    expect((await press(`amazon:queue:settings:channel:${id}`, { values: [HIDDEN] })).content).toContain('cannot see this channel');
-    expect((await press(`amazon:queue:settings:channel:${id}`, { values: [READ_ONLY] })).content).toContain('Send Messages');
-    expect(queues.get(GUILD, id)!.channel_id).toBeNull();
-    const chosen = await press(`amazon:queue:settings:channel:${id}`, { values: [CH_B] });
-    expect(find(chosen, `amazon:queue:settings:channel:${id}`).default_values).toEqual([{ id: CH_B, type: 'channel' }]);
+    const select = `amazon:queue:settings:channel:${id}`;
+    const values = (view: any) => find(view, select).options.map((o: any) => o.value);
+    expect(values(await press(`amazon:queue:dashboard:settings:${id}`))).toEqual([CH_A]);
+    const added = await press(`amazon:queue:settings:current:${id}`, { channelId: CH_B });
+    expect(added.content).toContain(`Channel: <#${CH_B}>`); expect(values(added).sort()).toEqual([CH_A, CH_B]);
     expect(queues.get(GUILD, id)!.channel_id).toBe(CH_B);
+    expect(repo.isPostChannel(GUILD, CH_B)).toBe(true); expect(repo.isLinkChannel(GUILD, CH_B)).toBe(false);
+  });
+
+  it('manages the channel list and rejects channels without permissions', async () => {
+    const { press, repo } = app();
+    const id = queues.getOrCreate(GUILD, USER).id;
+    expect((await press(`amazon:queue:channels:home:${id}`)).content).toContain(`<#${CH_A}> · from /amazon setup`);
+    expect((await press(`amazon:queue:channels:add:${id}`, { channelId: HIDDEN })).content).toContain('cannot see this channel');
+    expect((await press(`amazon:queue:channels:search:${id}`, { values: [READ_ONLY] })).content).toContain('Send Messages');
+    expect(repo.listPostChannels(GUILD)).toHaveLength(1);
+    const added = await press(`amazon:queue:channels:search:${id}`, { values: [CH_B] });
+    expect(find(added, `amazon:queue:channels:remove:${id}`).options.map((o: any) => o.value)).toEqual([CH_B]);
+    queues.updateSettings(GUILD, USER, CH_B, 24);
+    expect((await press(`amazon:queue:channels:remove:${id}`, { values: [CH_B] })).content).toContain('still used by: Standard');
+    queues.updateSettings(GUILD, USER, null, 24);
+    expect((await press(`amazon:queue:channels:remove:${id}`, { values: [CH_B] })).content).toContain('was removed');
+    expect(repo.isPostChannel(GUILD, CH_B)).toBe(false);
+  });
+
+  it('saves at most 25 channels and keeps them when setup is saved again', async () => {
+    const { repo } = app();
+    for (let n = 0; n < 24; n++) repo.addPostChannel(GUILD, `8000000000000000${String(n).padStart(2, '0')}`);
+    expect(() => repo.addPostChannel(GUILD, CH_B)).toThrow(/At most 25/);
+    repo.saveSetup(GUILD, { productMode: 'BASIC', marketplaces: ['US'], tags: {}, oneLinkDeclared: false, channels: [CH_A], linkMode: 'OFF' }, repo.getGuild(GUILD).revision);
+    expect(repo.listPostChannels(GUILD)).toHaveLength(25);
+  });
+
+  it('import can use the current channel', async () => {
+    const { press, command } = app();
+    await command('import', { category: 'Anime', posts: [post(1)] });
+    expect((await press('amazon:import:imp1:addchannel', { channelId: CH_B })).content).toContain(`Channel: <#${CH_B}>`);
+    await press('amazon:import:imp1:save');
+    expect(queues.findCategory(GUILD, 'Anime')!.channel_id).toBe(CH_B);
+  });
+
+  it('every setup step explains what to do, and saving names the next steps', async () => {
+    const { press, command, repo } = app();
+    const run = (action: string, extra = {}) => press(`amazon:setup:imp1:${action}`, extra);
+    const steps = [await command('setup'), await run('mode', { values: ['AFFILIATE'] }), await run('marketplaces', { values: ['US'] }),
+      await run('tags', { fields: { US: 'test-20' } }), await run('onelink_no'), await run('current_channel', { channelId: CH_B })];
+    steps.push(await run('channels_continue'));
+    for (const step of steps) { expect(step.content).toContain('**What to do:**'); expect(step.content.length).toBeLessThan(2000); }
+    expect(steps[5].content).toContain(`<#${CH_B}>`);
+    expect((await run('behavior', { values: ['OFF'] })).content).toContain('Nothing is saved yet');
+    expect((await run('save')).content).toContain('What to do next');
+    expect(repo.isLinkChannel(GUILD, CH_B)).toBe(true);
   });
 
   it('new post editor saves into the selected category; old buttons without category use the default', async () => {

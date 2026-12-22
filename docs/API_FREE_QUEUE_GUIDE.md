@@ -58,6 +58,16 @@ Every category has its own channel, interval and Start / Pause. A new category s
 - **New Category**, **Rename Category** and **Delete Category** manage it
 - deleting a category also deletes its pending posts, after a confirmation
 
+## Adding channels
+
+1. Go to the channel in Discord.
+2. Open `/amazon queue manage` there and press **📢 Channels**.
+3. Press **➕ Add this channel**.
+
+The channel then appears in **Queue Settings** and in the import preview. **➕ Add this channel** inside Queue Settings also selects it for the open category. This never turns on replies to member links.
+
+## Files without a category
+
 Files without `category` still work and suggest the default category.
 
 ## Supported JSON fields

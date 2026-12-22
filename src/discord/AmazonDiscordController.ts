@@ -50,6 +50,7 @@ const LINK_MODE_TEXT: Record<string, string> = {
 const ONE_LINK = 'https://affiliate-program.amazon.com/help/node/topic/GKHRXG4YEJBTCAFC';
 const DISCLOSURE_GUIDE = 'https://partnernet.amazon.de/help/node/topic/GHQNZAU6669EZS98';
 const DISCLOSURE = '#ad · Affiliate link';
+const NOT_A_POST_CHANNEL = 'This channel is not saved for Amazon posts yet. Open /amazon queue manage here, press 📢 Channels and then ➕ Add this channel.';
 
 /**
  * Reply to an Amazon link a member posted (link behavior REPLY / BUTTON). Separate from own posts:
@@ -144,7 +145,7 @@ export class AmazonDiscordController {
       return this.show(i, content, [buttons(link(result.url, 'View on Amazon'), link(ONE_LINK, 'OneLink guide'))]);
     }
     if (sub === 'post') {
-      if (!i.channelId || !this.repo.isLinkChannel(guildId, i.channelId)) throw new UserInputError('This channel is not configured for Amazon. Run /amazon setup here first.');
+      if (!i.channelId || !this.repo.isPostChannel(guildId, i.channelId)) throw new UserInputError(NOT_A_POST_CHANNEL);
       const input = i.options.getString('url', true).trim();
       const result = this.links.generate(guildId, input);
       const presentation = buildQuickProductPresentation(
@@ -226,7 +227,7 @@ export class AmazonDiscordController {
       return `${marketplaceFlag(m.marketplace)} **${marketplaceLabel(m.marketplace)}** — ${id}${oneLink}`;
     });
     return this.show(i,
-      `**Amazon Settings**\nMode: **${g.product_mode}**\n\n**Tracking IDs**\n${marketLines.join('\n') || '_No marketplaces configured._'}\n\n**Own posts** (queue, /amazon post, auto posts)\nPromo text, product preview, ${affiliate ? '#ad · Affiliate link, ' : ''}View on Amazon button.${affiliate && markets.some(m => m.onelink_enabled) ? ' OneLink stores show “Opens your local Amazon store”.' : ''}\n\n**Replies to member links**\n${LINK_MODE_TEXT[g.link_mode] ?? g.link_mode}\nChannels: ${channels.map(row => `<#${row.channel_id}>`).join(', ') || '_none_'}\n\n-# Links always stay on their original Amazon marketplace. Change these settings with /amazon setup.`,
+      `**Amazon Settings**\nMode: **${g.product_mode}**\n\n**Tracking IDs**\n${marketLines.join('\n') || '_No marketplaces configured._'}\n\n**Own posts** (queue, /amazon post, auto posts)\nPromo text, product preview, ${affiliate ? '#ad · Affiliate link, ' : ''}View on Amazon button.${affiliate && markets.some(m => m.onelink_enabled) ? ' OneLink stores show “Opens your local Amazon store”.' : ''}\nChannels: ${this.repo.listPostChannels(i.guildId!).map(row => `<#${row.channel_id}>`).join(', ') || '_none_'} · change in /amazon queue manage → 📢 Channels\n\n**Replies to member links**\n${LINK_MODE_TEXT[g.link_mode] ?? g.link_mode}\nChannels: ${channels.map(row => `<#${row.channel_id}>`).join(', ') || '_none_'}\n\n-# Links always stay on their original Amazon marketplace. Tracking IDs, OneLink and member link replies are changed with /amazon setup.`,
       [buttons(link(ONE_LINK, 'OneLink guide'), link(DISCLOSURE_GUIDE, 'Disclosure guide'))],
     );
   }
@@ -272,34 +273,34 @@ export class AmazonDiscordController {
     const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
     let content = '';
     if (draft.step === 'mode') {
-      content = '**Step 1 / 6 — What do you need?**\nAffiliate: turn product URLs into your own affiliate links. No product API is needed.\nBasic: share products without tracking or an Associates account.\nNothing changes until you review and save.';
+      content = '**Step 1 / 6 — How do you want to share products?**\n\n**Affiliate:** links contain your own Amazon tracking ID, so qualifying purchases can earn a commission. You need an Amazon Associates account.\n**Basic:** normal product links without tracking. No Amazon account needed.\n\n**What to do:** choose one option in the menu.\n-# Six short steps. You can go back at any time, and nothing changes until you press Save at the end.';
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('mode')).setPlaceholder('Choose Affiliate or Basic').addOptions({ label: 'Affiliate — my tracking IDs', value: 'AFFILIATE' }, { label: 'Basic — no partner account', value: 'BASIC' })));
     } else if (draft.step === 'marketplaces') {
-      content = '**Step 2 / 6 — Choose marketplaces**\nOnly select stores for which you have a real tracking ID. This release supports DE, US, UK, FR, IT, ES, AU and JP. Product links always stay on their original marketplace.';
+      content = `**Step 2 / 6 — Which Amazon stores do you link to?**\n\nThe bot only creates links for the stores you select here. An Amazon.de link stays on Amazon.de, an Amazon.com link stays on Amazon.com.\n\n**What to do:** select one or more stores in the menu.${c.productMode === 'AFFILIATE' ? ' Only choose stores for which you have your own tracking ID.' : ''}`;
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('marketplaces')).setPlaceholder('Select marketplaces').setMinValues(1).setMaxValues(Object.keys(MARKETPLACES).length).addOptions(...Object.keys(MARKETPLACES).map(code => ({ label: LABELS[code as MarketplaceCode], value: code, default: c.marketplaces.includes(code as MarketplaceCode) })))));
     } else if (draft.step === 'tags') {
-      content = '**Step 2 / 6 — Your tracking IDs**\nEnter the actual ID for each chosen store. Never change an ID suffix to invent a foreign ID. Do not enter API credentials.';
+      content = '**Step 2 / 6 — Enter your tracking IDs**\n\nThe tracking ID tells Amazon that a click came from you. It looks like `yourname-21`. You find it in your Amazon Associates account (PartnerNet) under your tracking IDs.\n\n**What to do:** press **Enter tracking IDs** and fill in one ID per store.\n-# Each store needs its own real ID; do not change the ending of another one. Never enter passwords or API keys here.';
       rows.push(buttons(button(key('open_tags'), 'Enter tracking IDs', ButtonStyle.Primary)));
     } else if (draft.step === 'onelink') {
-      content = '**Step 3 / 6 — OneLink (optional information)**\nOneLink is configured in Amazon PartnerNet, not in this bot. It is not required for product or program links. You can use individual marketplace tracking IDs without it.';
-      rows.push(buttons(button(key('onelink_yes'), 'I use OneLink (optional)'), button(key('onelink_no'), 'Skip OneLink'), link(ONE_LINK, 'Open OneLink guide')));
+      content = '**Step 3 / 6 — Do you use Amazon OneLink? (optional)**\n\nOneLink is an Amazon feature that can send visitors to the Amazon store of their own country. You switch it on in your Amazon Associates account, not in this bot.\n\n**What to do:** press **I use OneLink** only if you already set it up at Amazon. Posts then show “Opens your local Amazon store”. If you are not sure, press **Skip OneLink**; everything else works without it.\n-# The bot cannot check whether OneLink is active.';
+      rows.push(buttons(button(key('onelink_yes'), 'I use OneLink'), button(key('onelink_no'), 'Skip OneLink'), link(ONE_LINK, 'Open OneLink guide')));
     } else if (draft.step === 'channels') {
       const page = await this.getChannelPage(i.guildId!, draft.data.channelPage);
       draft.data.channelPage = page.page;
-      content = `**Step 4 / 6 — Product channels**\nChoose 1–5 text channels for manual posts and optional automatic link replies. Channels are paginated so none are hidden. Category names are shown inside the list.\n\nPage: **${page.page + 1} / ${page.totalPages}** · Selected: **${c.channels.length} / 5**`;
+      content = `**Step 4 / 6 — Where do members share Amazon links?**\n\nIn these channels the bot can reply to Amazon links from members. You decide in the next step whether it does. You can also use them for your own posts.\n\n**What to do:** choose 1–5 channels in the menu, or press **➕ Add this channel** for the channel you are in. Then press **Continue**.\n\nSelected **${c.channels.length} / 5**: ${c.channels.map(v => `<#${v}>`).join(', ') || '_none_'}\nList page: **${page.page + 1} / ${page.totalPages}**\n-# Channels only for your own posts, such as Gaming or Anime, are added later in /amazon queue manage → 📢 Channels.`;
       const select = this.channelSelectRow(key('channels'), page, c.channels);
       if (select) rows.push(select);
       const nav: ButtonBuilder[] = [];
       if (page.page > 0) nav.push(button(key('channels_prev'), 'Previous'));
       if (page.page + 1 < page.totalPages) nav.push(button(key('channels_next'), 'Next'));
-      nav.push(button(key('current_channel'), 'Use this channel', ButtonStyle.Primary));
+      nav.push(button(key('current_channel'), '➕ Add this channel', ButtonStyle.Primary));
       nav.push(button(key('channels_continue'), 'Continue', ButtonStyle.Success));
       rows.push(buttons(...nav));
     } else if (draft.step === 'behavior') {
-      content = '**Step 5 / 6 — Replies to member links**\nWhat should the bot do when a member posts an Amazon link in your selected channels?\nBUTTON: short reply with a View on Amazon button.\nREPLY: reply with a clickable text link.\nOff: no automatic replies.\n\nThis does not change your own posts (queue, /amazon post, auto posts). Those always use promo text and a View on Amazon button. Already-tagged links are skipped. Member messages stay untouched.';
+      content = '**Step 5 / 6 — Should the bot reply to member links?**\n\nThis applies when a member posts an Amazon link in a channel from step 4.\n\n**Off:** the bot stays silent.\n**BUTTON:** short reply with a View on Amazon button.\n**REPLY:** reply with a clickable text link.\n\n**What to do:** choose one option. If you only want to publish your own posts, choose **Off**.\n-# Your own posts are not affected. Member messages are never changed, and links that already contain a tracking ID are skipped.';
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(new StringSelectMenuBuilder().setCustomId(key('behavior')).setPlaceholder('Choose behavior').addOptions({ label: 'Off — no automatic replies', value: 'OFF' }, { label: 'BUTTON — reply with View on Amazon button', value: 'BUTTON' }, { label: 'REPLY — reply with clickable text link', value: 'REPLY' })));
     } else if (draft.step === 'review') {
-      content = `**Step 6 / 6 — Review before saving**\nMode: ${c.productMode}\n${c.marketplaces.map(m => `${LABELS[m]}: ${c.productMode === 'AFFILIATE' ? c.tags[m] : 'No affiliate tag'}`).join('\n')}\nOneLink: ${c.oneLinkDeclared ? 'Operator declaration only' : 'Not used'}\nChannels: ${c.channels.map(v => `<#${v}>`).join(', ')}\nReplies to member links: ${c.linkMode}\n\n${c.productMode === 'AFFILIATE' ? '**Every affiliate post includes:**\n' + DISCLOSURE + '\n\nBy saving, you confirm you checked the applicable Amazon site/Discord usage and disclosure requirements. This is not verification or approval by Amazon.' : 'No affiliate tracking or commission statement is added. Commercial promotions can still need advertising disclosure.'}\n\nUnselected old channels/marketplaces will be disabled. No Discord channels or member messages are deleted.`;
+      content = `**Step 6 / 6 — Check and save**\nNothing is saved yet. Check the summary and press **Save configuration**.\n\nMode: ${c.productMode}\n${c.marketplaces.map(m => `${LABELS[m]}: ${c.productMode === 'AFFILIATE' ? c.tags[m] : 'No affiliate tag'}`).join('\n')}\nOneLink: ${c.oneLinkDeclared ? 'Operator declaration only' : 'Not used'}\nMember link channels: ${c.channels.map(v => `<#${v}>`).join(', ')}\nReplies to member links: ${c.linkMode}\n\n${c.productMode === 'AFFILIATE' ? '**Every affiliate post includes:**\n' + DISCLOSURE + '\n\nBy saving, you confirm you checked the applicable Amazon site/Discord usage and disclosure requirements. This is not verification or approval by Amazon.' : 'No affiliate tracking or commission statement is added. Commercial promotions can still need advertising disclosure.'}\n\nUnselected old channels/marketplaces will be disabled. No Discord channels or member messages are deleted.`;
       rows.push(buttons(button(key('save'), 'Save configuration', ButtonStyle.Success), link(DISCLOSURE_GUIDE, 'Disclosure requirements')));
     }
     const nav = [button(key('cancel'), 'Cancel', ButtonStyle.Danger)];
@@ -399,7 +400,9 @@ export class AmazonDiscordController {
       try {
         for (const channel of c.channels) await this.targetChannel(i.guildId!, channel, i.user.id);
         this.repo.saveSetup(i.guildId!, c, draft.data.revision);
-        await this.show(i, 'Configuration saved. Use /amazon link to generate your link, /amazon product to preview a public post, or /amazon settings to inspect your configuration.');
+        await this.show(i,
+          '✅ **Setup saved**\n\n**What to do next**\n1. Go to a channel where you want to publish and open /amazon queue manage.\n2. Press **📢 Channels** and then **➕ Add this channel**. Repeat this in every channel you need.\n3. Create a category with **📁 New Category** and choose its channel and interval.\n4. Add posts with **➕ Add Post** or /amazon queue import, then press **▶ Start**.\n\n/amazon post publishes a single product right away. /amazon settings shows your current configuration.',
+          this.queues ? [buttons(button('amazon:queue:dashboard:back', 'Open Queue Manager', ButtonStyle.Primary))] : []);
       } finally { this.setup.remove(id); }
       return;
     } else throw new UserInputError('This control is no longer current. Start /amazon setup again.');
@@ -635,6 +638,10 @@ export class AmazonDiscordController {
     const categories = queues.listCategories(i.guildId!);
     const pending = queues.pending(i.guildId!, queue.id);
     const next = queue.enabled && queue.next_run_at ? `<t:${Math.floor(queue.next_run_at / 1000)}:R>` : 'Not scheduled';
+    const step = !queue.channel_id ? 'Open **⚙️ Queue Settings** and choose a channel.'
+      : !pending.length ? 'Press **➕ Add Post**, or upload a file with /amazon queue import.'
+      : !queue.enabled ? `Press **▶ Start**. The first post follows after ${queue.interval_hours}h; **⏭ Post Next** publishes one now.`
+      : 'Nothing to do. Posts are published automatically.';
     const select = new StringSelectMenuBuilder()
       .setCustomId('amazon:queue:category:select')
       .setPlaceholder('Choose a category')
@@ -645,7 +652,7 @@ export class AmazonDiscordController {
         default: row.id === queue.id,
       })));
     return this.show(i,
-      `**Amazon Queue Manager**\nCategory: **${escapeMarkdown(queue.name)}**\nStatus: **${queue.enabled ? 'Running' : 'Paused'}**\nMarketplace: **Original source link**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\nPending posts: **${pending.length}**\nNext automatic post: ${next}\n\nEach category has its own channel, interval and Start / Pause. All buttons below apply to the selected category.`,
+      `**Amazon Queue Manager**\nCategory: **${escapeMarkdown(queue.name)}**\nStatus: **${queue.enabled ? 'Running' : 'Paused'}**\nMarketplace: **Original source link**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\nPending posts: **${pending.length}**\nNext automatic post: ${next}\n\n**Next step:** ${step}\n\n-# Each category has its own channel, interval and Start / Pause. The buttons apply to the selected category.`,
       [
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select),
         buttons(
@@ -656,6 +663,7 @@ export class AmazonDiscordController {
         buttons(
           button(`amazon:queue:dashboard:settings:${queue.id}`, '⚙️ Queue Settings'),
           button(`amazon:queue:dashboard:next:${queue.id}`, '⏭ Post Next'),
+          button(`amazon:queue:channels:home:${queue.id}`, '📢 Channels'),
           button(`amazon:queue:dashboard:refresh:${queue.id}`, '🔄 Refresh'),
         ),
         buttons(
@@ -695,14 +703,53 @@ export class AmazonDiscordController {
     return hours;
   }
 
-  /**
-   * All text channels, searchable. Independent of the /amazon setup channels (member link replies, manual posts).
-   * Permissions are checked by targetChannel() when a channel is picked.
-   */
-  private queueChannelRow(customId: string, selected: string | null) {
-    const select = new ChannelSelectMenuBuilder().setCustomId(customId).setPlaceholder('Choose posting channel').setChannelTypes(ChannelType.GuildText);
-    if (selected) select.setDefaultChannels(selected);
-    return new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(select);
+  /** Select menu with the saved posting channels, or no row while there are none. */
+  private async queueChannelRow(guildId: string, customId: string, selected: string | null): Promise<ActionRowBuilder<StringSelectMenuBuilder>[]> {
+    // The current channel comes first, so it is always shown even if it was never saved.
+    const ids = [...new Set([...(selected ? [selected] : []), ...this.repo.listPostChannels(guildId).map(row => row.channel_id)])];
+    if (!ids.length) return [];
+    return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder('Choose posting channel')
+        .addOptions(...await this.channelOptions(guildId, ids.slice(0, 25), selected))
+    )];
+  }
+
+  private async channelOptions(guildId: string, ids: string[], selected: string | null = null) {
+    const guild = await this.client.guilds.fetch(guildId);
+    return Promise.all(ids.map(async id => {
+      const channel = await guild.channels.fetch(id).catch(() => null);
+      return { label: channel?.name ? `# ${channel.name}`.slice(0, 100) : `Unavailable channel ${id}`, value: id, default: id === selected };
+    }));
+  }
+
+  /** Checks permissions first, so only channels the bot can really post in are saved. */
+  private async addPostChannel(i: UI, channelId: string | null): Promise<string> {
+    if (!channelId) throw new UserInputError('Open this inside the text channel you want to add.');
+    await this.targetChannel(i.guildId!, channelId, i.user.id);
+    this.repo.addPostChannel(i.guildId!, channelId);
+    return channelId;
+  }
+
+  private async postChannelsView(i: UI, queueId?: number, notice = '') {
+    const queue = this.requireQueue().getOrCreate(i.guildId!, i.user.id, queueId);
+    const channels = this.repo.listPostChannels(i.guildId!);
+    const removable = channels.filter(row => row.added).map(row => row.channel_id);
+    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [
+      buttons(
+        button(`amazon:queue:channels:add:${queue.id}`, '➕ Add this channel', ButtonStyle.Primary),
+        button(`amazon:queue:dashboard:settings:${queue.id}`, '⚙️ Queue Settings'),
+        button(`amazon:queue:dashboard:back:${queue.id}`, 'Back'),
+      ),
+      new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(
+        new ChannelSelectMenuBuilder().setCustomId(`amazon:queue:channels:search:${queue.id}`).setPlaceholder('Or type a channel name to add it').setChannelTypes(ChannelType.GuildText)),
+    ];
+    if (removable.length) rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder().setCustomId(`amazon:queue:channels:remove:${queue.id}`).setPlaceholder('Remove a channel from this list')
+        .addOptions(...await this.channelOptions(i.guildId!, removable.slice(0, 25)))));
+    return this.show(i,
+      `${notice ? `${notice}\n\n` : ''}**Posting Channels**\nThese channels can be chosen for your categories, imports and own posts.\n\n${channels.map(row => `• <#${row.channel_id}>${row.linked ? ' · from /amazon setup' : ''}`).join('\n') || '_No channels yet._'}\n\n**How to add a channel**\n1. Go to the channel in Discord.\n2. Open /amazon queue manage there and press **📢 Channels**.\n3. Press **➕ Add this channel**.\n\nYou are now in <#${i.channelId}>. Adding a channel does not turn on replies to member links.`,
+      rows,
+    );
   }
 
   private async queueImportView(i: UI, id: string) {
@@ -728,7 +775,7 @@ export class AmazonDiscordController {
     if (tooMany) notes.push(`⛔ **Too many posts:** this category has ${pending} pending and holds at most ${MAX_PENDING_PER_CATEGORY}. Choose another category.`);
     if (noRoom) notes.push(`⛔ This server already has ${MAX_CATEGORIES} categories. Choose an existing one.`);
     if (claims.length) notes.push(`⚠️ **Possible price or discount claims** in post ${claims.slice(0, 15).map(n => `#${n}`).join(', ')}${claims.length > 15 ? ` and ${claims.length - 15} more` : ''}. The bot cannot verify prices. Please check these texts.`);
-    if (!data.channelId) notes.push('ℹ️ No channel chosen yet. You can also choose it later in Queue Settings.');
+    if (!data.channelId) notes.push('ℹ️ No channel chosen yet. Choose a saved one, press **➕ Add this channel** to use the channel you are in, or do it later in Queue Settings.');
     notes.push(target?.enabled ? '▶ This category is running. The new posts join its schedule.' : '⏸ This category is paused. Nothing is posted until you press Start.');
 
     const names = data.posts.slice(0, 3).map(post => `• ${escapeMarkdown(post.name || inferProductTitleFromAmazonUrl(post.url) || 'Amazon product').slice(0, 90)}`);
@@ -739,7 +786,7 @@ export class AmazonDiscordController {
       [
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
           new StringSelectMenuBuilder().setCustomId(`amazon:import:${id}:category`).setPlaceholder('Choose a category').addOptions(...options)),
-        this.queueChannelRow(`amazon:import:${id}:channel`, data.channelId),
+        ...await this.queueChannelRow(i.guildId!, `amazon:import:${id}:channel`, data.channelId),
         buttons(
           ...quick.map(hours => button(`amazon:import:${id}:h${hours}`, `Every ${hours}h`, data.intervalHours === hours ? ButtonStyle.Primary : ButtonStyle.Secondary)),
           button(`amazon:import:${id}:custom`, 'Custom Interval', quick.includes(data.intervalHours) ? ButtonStyle.Secondary : ButtonStyle.Primary),
@@ -747,6 +794,7 @@ export class AmazonDiscordController {
         buttons(
           button(`amazon:import:${id}:save`, `Import ${data.posts.length} Posts`, ButtonStyle.Success).setDisabled(tooMany || noRoom),
           button(`amazon:import:${id}:newcategory`, '📁 New Category').setDisabled(categories.length >= MAX_CATEGORIES),
+          button(`amazon:import:${id}:addchannel`, '➕ Add this channel'),
           button(`amazon:import:${id}:cancel`, 'Cancel', ButtonStyle.Danger),
         ),
       ],
@@ -778,10 +826,14 @@ export class AmazonDiscordController {
       else if (data.newName) useNewCategory(data.newName);
       return this.queueImportView(i, id);
     }
-    if (action === 'channel' && i.isChannelSelectMenu()) {
+    if (action === 'channel' && i.isStringSelectMenu()) {
       const channelId = i.values[0];
       await this.targetChannel(i.guildId!, channelId, i.user.id);
       data.channelId = channelId;
+      return this.queueImportView(i, id);
+    }
+    if (action === 'addchannel' && i.isButton()) {
+      data.channelId = await this.addPostChannel(i, i.channelId);
       return this.queueImportView(i, id);
     }
     if (/^h(3|6|12|24)$/.test(action) && i.isButton()) {
@@ -903,7 +955,7 @@ export class AmazonDiscordController {
 
   private async queueSettingsView(i: UI, queueId?: number) {
     const queue = this.requireQueue().getOrCreate(i.guildId!, i.user.id, queueId);
-    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [this.queueChannelRow(`amazon:queue:settings:channel:${queue.id}`, queue.channel_id)];
+    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = await this.queueChannelRow(i.guildId!, `amazon:queue:settings:channel:${queue.id}`, queue.channel_id);
     rows.push(buttons(
       button(`amazon:queue:settings:3:${queue.id}`, 'Every 3h', queue.interval_hours === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary),
       button(`amazon:queue:settings:6:${queue.id}`, 'Every 6h', queue.interval_hours === 6 ? ButtonStyle.Primary : ButtonStyle.Secondary),
@@ -912,11 +964,12 @@ export class AmazonDiscordController {
     ));
     rows.push(buttons(
       button(`amazon:queue:settings:custom:${queue.id}`, 'Custom Interval', ButtonStyle.Primary),
-      button(`amazon:queue:settings:current:${queue.id}`, 'Use this channel'),
+      button(`amazon:queue:settings:current:${queue.id}`, '➕ Add this channel'),
+      button(`amazon:queue:channels:home:${queue.id}`, '📢 Manage Channels'),
       button(`amazon:queue:dashboard:back:${queue.id}`, 'Back'),
     ));
     return this.show(i,
-      `**Queue Settings — ${escapeMarkdown(queue.name)}**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\nChoose any text channel where the bot may post. It does not have to be enabled in /amazon setup, which is for member link replies and manual posts.\nChoose a quick interval or set any whole number from **1–168 hours**.`,
+      `**Queue Settings — ${escapeMarkdown(queue.name)}**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\n**Channel:** choose a saved channel from the menu. If it is missing, open /amazon queue manage inside that channel and press **➕ Add this channel** here. It is saved and used for this category.\n**Interval:** time between two posts, any whole number from **1–168 hours**.`,
       rows,
     );
   }
@@ -927,6 +980,15 @@ export class AmazonDiscordController {
     const queueId = scope === undefined ? undefined : Number(scope);
 
     if (id === 'category') return this.queueCategoryAction(i, action, queueId);
+    if (id === 'channels') {
+      if (action === 'home') return this.postChannelsView(i, queueId);
+      if (action === 'add' && i.isButton()) return this.postChannelsView(i, queueId, `✅ <#${await this.addPostChannel(i, i.channelId)}> is saved.`);
+      if (action === 'search' && i.isChannelSelectMenu()) return this.postChannelsView(i, queueId, `✅ <#${await this.addPostChannel(i, i.values[0])}> is saved.`);
+      if (action === 'remove' && i.isStringSelectMenu()) {
+        this.repo.removePostChannel(i.guildId!, i.values[0]);
+        return this.postChannelsView(i, queueId, `<#${i.values[0]}> was removed from the list.`);
+      }
+    }
 
     if (id === 'dashboard') {
       if (action === 'add' && i.isButton()) {
@@ -960,7 +1022,7 @@ export class AmazonDiscordController {
 
     if (id === 'settings') {
       const current = queues.getOrCreate(i.guildId!, i.user.id, queueId);
-      if (action === 'channel' && i.isChannelSelectMenu()) {
+      if (action === 'channel' && i.isStringSelectMenu()) {
         const channelId = i.values[0];
         await this.targetChannel(i.guildId!, channelId, i.user.id);
         queues.updateSettings(i.guildId!, i.user.id, channelId, current.interval_hours, current.id);
@@ -980,9 +1042,8 @@ export class AmazonDiscordController {
         return this.queueSettingsView(i, current.id);
       }
       if (action === 'current' && i.isButton()) {
-        if (!i.channelId) throw new UserInputError('Choose a text channel in this server.');
-        await this.targetChannel(i.guildId!, i.channelId, i.user.id);
-        queues.updateSettings(i.guildId!, i.user.id, i.channelId, current.interval_hours, current.id);
+        const channelId = await this.addPostChannel(i, i.channelId);
+        queues.updateSettings(i.guildId!, i.user.id, channelId, current.interval_hours, current.id);
         return this.queueSettingsView(i, current.id);
       }
     }
@@ -1183,7 +1244,7 @@ export class AmazonDiscordController {
 
   private async programChannelView(i: UI, id: string) {
     const draft = this.programPosts.get(id, i.guildId!, i.user.id);
-    const configured = this.repo.listLinkChannels(i.guildId!).map(row => row.channel_id);
+    const configured = this.repo.listPostChannels(i.guildId!).map(row => row.channel_id);
     const page = await this.getChannelPage(i.guildId!, draft.data.channelPage, configured);
     draft.data.channelPage = page.page;
     const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [];
@@ -1197,7 +1258,7 @@ export class AmazonDiscordController {
     nav.push(button(`amazon:programpost:${id}:cancel`, 'Cancel', ButtonStyle.Danger));
     rows.push(buttons(...nav));
     return this.show(i,
-      `**Choose a configured Amazon channel**\nAll configured channels are paginated; category names are shown in the list.\n\nPage: **${page.page + 1} / ${page.totalPages}**`,
+      `**Choose a channel for this post**\nYou see your saved posting channels. To add one, open /amazon queue manage in that channel and press **📢 Channels**.\n\nPage: **${page.page + 1} / ${page.totalPages}**`,
       rows,
     );
   }
@@ -1241,7 +1302,7 @@ export class AmazonDiscordController {
     if (action === 'edit' && i.isButton()) return i.showModal(this.programPostModal(id, draft.data.programKey, draft.data.body, draft.data.templateName));
     if (action === 'back' && i.isButton()) { draft.step = 'channel'; return this.programChannelView(i, id); }
     if (action === 'channel' && i.isStringSelectMenu()) {
-      if (!i.values[0] || !this.repo.isLinkChannel(i.guildId!, i.values[0])) throw new UserInputError('This channel is not configured. Run /amazon setup first.');
+      if (!i.values[0] || !this.repo.isPostChannel(i.guildId!, i.values[0])) throw new UserInputError(NOT_A_POST_CHANNEL);
       await i.deferUpdate();
       await this.targetChannel(i.guildId!, i.values[0], i.user.id);
       draft.data.channel = i.values[0];
@@ -1258,7 +1319,7 @@ export class AmazonDiscordController {
     }
     if (action === 'current_channel' && i.isButton()) {
       if (!i.channelId) throw new UserInputError('Start the program flow inside the text channel you want to use, or choose a channel from the picker.');
-      if (!this.repo.isLinkChannel(i.guildId!, i.channelId)) throw new UserInputError('This channel is not configured for Amazon. Run /amazon setup here first.');
+      if (!this.repo.isPostChannel(i.guildId!, i.channelId)) throw new UserInputError(NOT_A_POST_CHANNEL);
       await i.deferUpdate();
       await this.targetChannel(i.guildId!, i.channelId, i.user.id);
       draft.data.channel = i.channelId;
@@ -1282,7 +1343,7 @@ export class AmazonDiscordController {
       await i.deferUpdate();
       try {
         const channel = await this.targetChannel(i.guildId!, draft.data.channel!, i.user.id);
-        if (this.repo.getGuild(i.guildId!).revision !== draft.data.revision || !this.repo.isLinkChannel(i.guildId!, channel.id)) {
+        if (this.repo.getGuild(i.guildId!).revision !== draft.data.revision || !this.repo.isPostChannel(i.guildId!, channel.id)) {
           throw new UserInputError('Settings changed. Start the program post again so the link and channel can be reviewed.');
         }
         const rendered = this.renderProgramDraft(i.guildId!, draft.data);
@@ -1342,7 +1403,7 @@ export class AmazonDiscordController {
         programKey: row.program_key as AmazonProgramKey, body: row.body, templateName: row.name,
         channel: row.channel_id ?? undefined, revision: this.repo.getGuild(i.guildId!).revision, templateId: row.id, channelPage: 0,
       });
-      if (draft.data.channel && this.repo.isLinkChannel(i.guildId!, draft.data.channel)) {
+      if (draft.data.channel && this.repo.isPostChannel(i.guildId!, draft.data.channel)) {
         await this.targetChannel(i.guildId!, draft.data.channel, i.user.id);
         draft.step = 'review';
         return this.programPreview(i, draftId);
