@@ -32,6 +32,12 @@ compose() {
 # The folder owner holds the GitHub access; root does not.
 as_owner() { sudo -H -u "$OWNER" "$@"; }
 
+# After a server move, copied files can belong to a user that does not exist here.
+set_owner() {
+  OWNER="$(stat -c %U "$1")"
+  id "$OWNER" >/dev/null 2>&1 || die "Der Besitzer von $1 (UID $(stat -c %u "$1")) existiert auf diesem Server nicht. Bitte zuerst klären, nichts wurde geändert."
+}
+
 ask_staging_server() {
   local value
   while true; do
@@ -135,7 +141,7 @@ deploy() {
 cmd_setup() {
   local branch="${1:-$DEFAULT_BRANCH}" answer
   check_live
-  OWNER="$(stat -c %U "$LIVE_DIR/app/.git")"
+  set_owner "$LIVE_DIR/app/.git"
   prepare_checkout
   answer=n
   if [[ -f "$ENV_FILE" ]]; then
@@ -153,7 +159,7 @@ cmd_setup() {
 
 cmd_update() {
   require_setup
-  OWNER="$(stat -c %U "$APP/.git")"
+  set_owner "$APP/.git"
   local branch="${1:-}"
   if [[ -z "$branch" ]]; then branch="$(cat "$STAGING_DIR/branch" 2>/dev/null || echo "$DEFAULT_BRANCH")"; fi
   checkout_branch "$branch"
