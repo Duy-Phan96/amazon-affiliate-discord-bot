@@ -88,6 +88,22 @@ YAML
   mv "$ENV_FILE.new" "$ENV_FILE"
 }
 
+# The deploy key can be tied to the live checkout (core.sshCommand), which a fresh
+# clone from GitHub would not know. So copy the code locally and take over the
+# remote and SSH setting. Also repairs a folder that was cloned by hand.
+prepare_checkout() {
+  local remote ssh_command
+  remote="$(as_owner git -C "$LIVE_DIR/app" remote get-url origin)"
+  ssh_command="$(as_owner git -C "$LIVE_DIR/app" config --get core.sshCommand || true)"
+  if [[ ! -d "$APP/.git" ]]; then
+    install -d -o "$OWNER" -g "$(id -gn "$OWNER")" "$APP"
+    say "Kopiere den Code nach $APP"
+    as_owner git clone --no-hardlinks --no-checkout "$LIVE_DIR/app" "$APP"
+  fi
+  as_owner git -C "$APP" remote set-url origin "$remote"
+  if [[ -n "$ssh_command" ]]; then as_owner git -C "$APP" config core.sshCommand "$ssh_command"; fi
+}
+
 checkout_branch() {
   local branch="$1"
   say "Hole Stand: $branch"
@@ -117,15 +133,10 @@ deploy() {
 }
 
 cmd_setup() {
-  local branch="${1:-$DEFAULT_BRANCH}" remote answer
+  local branch="${1:-$DEFAULT_BRANCH}" answer
   check_live
   OWNER="$(stat -c %U "$LIVE_DIR/app/.git")"
-  if [[ ! -d "$APP/.git" ]]; then
-    remote="$(as_owner git -C "$LIVE_DIR/app" remote get-url origin)"
-    install -d -o "$OWNER" -g "$(id -gn "$OWNER")" "$APP"
-    say "Lade den Code in $APP"
-    as_owner git clone "$remote" "$APP"
-  fi
+  prepare_checkout
   answer=n
   if [[ -f "$ENV_FILE" ]]; then
     read -r -p 'Ein Staging-Server ist schon eingetragen. Behalten? [J/n] ' answer || die "Eingabe abgebrochen."
