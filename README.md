@@ -54,12 +54,15 @@ The private dashboard provides, for the category selected at the top:
 - **Start / Pause**
 - **Queue Settings**
 - **Post Next**
+- **Channels**
 - **Refresh**
 - **New Category**, **Rename Category**, **Delete Category**
 
-**Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. The channel can be any text channel where the bot may post; it is independent of the `/amazon setup` channels, which control replies to member links and manual posts. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
+**Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
 
 Queued posts are stored in SQLite and survive bot or VPS restarts.
+
+**Channels:** open `/amazon queue manage` inside a channel and press **📢 Channels** → **➕ Add this channel**. Saved channels (up to 25) can be chosen for categories, imports, `/amazon post` and program posts. They are separate from the member link channels in `/amazon setup`: adding a posting channel never turns on replies to member links.
 
 Supported scheduling:
 
