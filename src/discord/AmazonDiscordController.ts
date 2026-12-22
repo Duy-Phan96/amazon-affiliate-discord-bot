@@ -695,22 +695,14 @@ export class AmazonDiscordController {
     return hours;
   }
 
-  /** Select menu with the channels enabled in /amazon setup, or no row when none are configured. */
-  private async queueChannelRow(guildId: string, customId: string, selected: string | null): Promise<ActionRowBuilder<StringSelectMenuBuilder>[]> {
-    const configured = this.repo.listLinkChannels(guildId).slice(0, 25);
-    if (!configured.length) return [];
-    const guild = await this.client.guilds.fetch(guildId);
-    const options = await Promise.all(configured.map(async row => {
-      const channel = await guild.channels.fetch(row.channel_id).catch(() => null);
-      return {
-        label: channel?.name ? `# ${channel.name}`.slice(0, 100) : row.channel_id,
-        value: row.channel_id,
-        default: selected === row.channel_id,
-      };
-    }));
-    return [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-      new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder('Choose posting channel').addOptions(...options)
-    )];
+  /**
+   * All text channels, searchable. Independent of the /amazon setup channels (member link replies, manual posts).
+   * Permissions are checked by targetChannel() when a channel is picked.
+   */
+  private queueChannelRow(customId: string, selected: string | null) {
+    const select = new ChannelSelectMenuBuilder().setCustomId(customId).setPlaceholder('Choose posting channel').setChannelTypes(ChannelType.GuildText);
+    if (selected) select.setDefaultChannels(selected);
+    return new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(select);
   }
 
   private async queueImportView(i: UI, id: string) {
@@ -736,7 +728,7 @@ export class AmazonDiscordController {
     if (tooMany) notes.push(`⛔ **Too many posts:** this category has ${pending} pending and holds at most ${MAX_PENDING_PER_CATEGORY}. Choose another category.`);
     if (noRoom) notes.push(`⛔ This server already has ${MAX_CATEGORIES} categories. Choose an existing one.`);
     if (claims.length) notes.push(`⚠️ **Possible price or discount claims** in post ${claims.slice(0, 15).map(n => `#${n}`).join(', ')}${claims.length > 15 ? ` and ${claims.length - 15} more` : ''}. The bot cannot verify prices. Please check these texts.`);
-    if (!data.channelId) notes.push(this.repo.listLinkChannels(i.guildId!).length ? 'ℹ️ No channel chosen yet. You can also choose it later in Queue Settings.' : 'ℹ️ No channels configured yet. Add one in /amazon setup.');
+    if (!data.channelId) notes.push('ℹ️ No channel chosen yet. You can also choose it later in Queue Settings.');
     notes.push(target?.enabled ? '▶ This category is running. The new posts join its schedule.' : '⏸ This category is paused. Nothing is posted until you press Start.');
 
     const names = data.posts.slice(0, 3).map(post => `• ${escapeMarkdown(post.name || inferProductTitleFromAmazonUrl(post.url) || 'Amazon product').slice(0, 90)}`);
@@ -747,7 +739,7 @@ export class AmazonDiscordController {
       [
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
           new StringSelectMenuBuilder().setCustomId(`amazon:import:${id}:category`).setPlaceholder('Choose a category').addOptions(...options)),
-        ...await this.queueChannelRow(i.guildId!, `amazon:import:${id}:channel`, data.channelId),
+        this.queueChannelRow(`amazon:import:${id}:channel`, data.channelId),
         buttons(
           ...quick.map(hours => button(`amazon:import:${id}:h${hours}`, `Every ${hours}h`, data.intervalHours === hours ? ButtonStyle.Primary : ButtonStyle.Secondary)),
           button(`amazon:import:${id}:custom`, 'Custom Interval', quick.includes(data.intervalHours) ? ButtonStyle.Secondary : ButtonStyle.Primary),
@@ -786,9 +778,8 @@ export class AmazonDiscordController {
       else if (data.newName) useNewCategory(data.newName);
       return this.queueImportView(i, id);
     }
-    if (action === 'channel' && i.isStringSelectMenu()) {
+    if (action === 'channel' && i.isChannelSelectMenu()) {
       const channelId = i.values[0];
-      if (!this.repo.isLinkChannel(i.guildId!, channelId)) throw new UserInputError('That channel is not configured for Amazon.');
       await this.targetChannel(i.guildId!, channelId, i.user.id);
       data.channelId = channelId;
       return this.queueImportView(i, id);
@@ -912,7 +903,7 @@ export class AmazonDiscordController {
 
   private async queueSettingsView(i: UI, queueId?: number) {
     const queue = this.requireQueue().getOrCreate(i.guildId!, i.user.id, queueId);
-    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = await this.queueChannelRow(i.guildId!, `amazon:queue:settings:channel:${queue.id}`, queue.channel_id);
+    const rows: ActionRowBuilder<MessageActionRowComponentBuilder>[] = [this.queueChannelRow(`amazon:queue:settings:channel:${queue.id}`, queue.channel_id)];
     rows.push(buttons(
       button(`amazon:queue:settings:3:${queue.id}`, 'Every 3h', queue.interval_hours === 3 ? ButtonStyle.Primary : ButtonStyle.Secondary),
       button(`amazon:queue:settings:6:${queue.id}`, 'Every 6h', queue.interval_hours === 6 ? ButtonStyle.Primary : ButtonStyle.Secondary),
@@ -925,7 +916,7 @@ export class AmazonDiscordController {
       button(`amazon:queue:dashboard:back:${queue.id}`, 'Back'),
     ));
     return this.show(i,
-      `**Queue Settings — ${escapeMarkdown(queue.name)}**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\nChoose a quick interval or set any whole number from **1–168 hours**.`,
+      `**Queue Settings — ${escapeMarkdown(queue.name)}**\nChannel: ${queue.channel_id ? `<#${queue.channel_id}>` : 'Not configured'}\nInterval: **${queue.interval_hours}h**\n\nChoose any text channel where the bot may post. It does not have to be enabled in /amazon setup, which is for member link replies and manual posts.\nChoose a quick interval or set any whole number from **1–168 hours**.`,
       rows,
     );
   }
@@ -969,9 +960,8 @@ export class AmazonDiscordController {
 
     if (id === 'settings') {
       const current = queues.getOrCreate(i.guildId!, i.user.id, queueId);
-      if (action === 'channel' && i.isStringSelectMenu()) {
+      if (action === 'channel' && i.isChannelSelectMenu()) {
         const channelId = i.values[0];
-        if (!this.repo.isLinkChannel(i.guildId!, channelId)) throw new UserInputError('That channel is not configured for Amazon.');
         await this.targetChannel(i.guildId!, channelId, i.user.id);
         queues.updateSettings(i.guildId!, i.user.id, channelId, current.interval_hours, current.id);
         return this.queueSettingsView(i, current.id);
@@ -990,7 +980,7 @@ export class AmazonDiscordController {
         return this.queueSettingsView(i, current.id);
       }
       if (action === 'current' && i.isButton()) {
-        if (!i.channelId || !this.repo.isLinkChannel(i.guildId!, i.channelId)) throw new UserInputError('This channel is not configured for Amazon.');
+        if (!i.channelId) throw new UserInputError('Choose a text channel in this server.');
         await this.targetChannel(i.guildId!, i.channelId, i.user.id);
         queues.updateSettings(i.guildId!, i.user.id, i.channelId, current.interval_hours, current.id);
         return this.queueSettingsView(i, current.id);
@@ -1417,7 +1407,10 @@ export class AmazonDiscordController {
   }
 
   private async targetChannel(guildId: string, channelId: string, userId?: string) {
-    const channel = await this.client.channels.fetch(channelId);
+    const channel = await this.client.channels.fetch(channelId).catch((error: { code?: unknown }) => {
+      if (error?.code === 50001) throw new UserInputError('The bot cannot see this channel. Give it View Channel, Send Messages, Embed Links and Read Message History there.');
+      throw error;
+    });
     if (!channel || channel.type !== ChannelType.GuildText || channel.guildId !== guildId) throw new UserInputError('Choose a text channel in this server.');
     const me = await channel.guild.members.fetchMe();
     if (!channel.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.ReadMessageHistory])) throw new UserInputError('The bot needs View Channel, Send Messages, Embed Links and Read Message History in the target channel.');

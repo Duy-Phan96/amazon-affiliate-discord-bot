@@ -57,7 +57,7 @@ The private dashboard provides, for the category selected at the top:
 - **Refresh**
 - **New Category**, **Rename Category**, **Delete Category**
 
-**Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
+**Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. The channel can be any text channel where the bot may post; it is independent of the `/amazon setup` channels, which control replies to member links and manual posts. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
 
 Queued posts are stored in SQLite and survive bot or VPS restarts.
 
