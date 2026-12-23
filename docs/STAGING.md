@@ -65,6 +65,8 @@ Legt `/opt/amazon-affiliate-staging` und den Testbot-Container an:
 amazon-staging setup
 ```
 
+Die beiden IDs sind nicht geheim und können direkt mitgegeben werden: `amazon-staging setup <Application ID> <Server-ID>`. Dann fehlt nur noch der Token.
+
 Das Skript fragt Application ID, Server-ID und Token ab, zeigt den Einladungslink, baut die Version, registriert `/amazon` auf dem Staging-Server und startet den Testbot. Der echte Bot wird nicht verändert oder neu gestartet.
 
 ## Bedienen

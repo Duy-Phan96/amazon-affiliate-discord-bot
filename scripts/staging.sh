@@ -39,9 +39,11 @@ set_owner() {
 }
 
 ask_id() {
-  local label="$1" live_key="$2" value
+  # An ID given on the command line is checked like a typed one.
+  local label="$1" live_key="$2" given="${3:-}" value
   while true; do
-    read -r -p "$label: " value || die "Eingabe abgebrochen."
+    if [[ -n "$given" ]]; then value="$given"; given=""
+    else read -r -p "$label: " value || die "Eingabe abgebrochen."; fi
     value="${value//[[:space:]]/}"
     if [[ ! "$value" =~ ^[0-9]{17,20}$ ]]; then
       echo "Das ist keine Discord-ID (17 bis 20 Ziffern). Bitte nochmal." >&2
@@ -75,8 +77,8 @@ require_setup() {
 write_config() {
   local client_id guild_id token uid gid
   say "Die Werte kommen aus der Test-Anwendung und vom Staging-Server, nicht vom echten Bot."
-  client_id="$(ask_id 'Application ID des Testbots' DISCORD_CLIENT_ID)"
-  guild_id="$(ask_id 'Server-ID des Staging-Servers' DISCORD_GUILD_ID)"
+  client_id="$(ask_id 'Application ID des Testbots' DISCORD_CLIENT_ID "${1:-}")"
+  guild_id="$(ask_id 'Server-ID des Staging-Servers' DISCORD_GUILD_ID "${2:-}")"
   read -r -s -p 'Token des Testbots (Eingabe bleibt unsichtbar): ' token || die "Eingabe abgebrochen."
   echo
   token="${token//[[:space:]]/}"
@@ -152,16 +154,21 @@ deploy() {
 }
 
 cmd_setup() {
-  local branch="${1:-$DEFAULT_BRANCH}" answer
+  local client_id="" guild_id="" branch answer
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    [[ -n "${2:-}" ]] || die "Bitte beide IDs angeben: amazon-staging setup <Application ID> <Server-ID>"
+    client_id="$1"; guild_id="$2"; shift 2
+  fi
+  branch="${1:-$DEFAULT_BRANCH}"
   check_live
   set_owner "$LIVE_DIR/app/.git"
   prepare_checkout
   answer=n
   # A folder from the earlier version has no token of its own and is asked again.
-  if [[ -f "$ENV_FILE" && -n "$(env_value "$ENV_FILE" DISCORD_TOKEN)" ]]; then
+  if [[ -z "$client_id" && -f "$ENV_FILE" && -n "$(env_value "$ENV_FILE" DISCORD_TOKEN)" ]]; then
     read -r -p 'Ein Testbot ist schon eingetragen. Behalten? [J/n] ' answer || die "Eingabe abgebrochen."
   fi
-  if [[ "$answer" == [nN]* ]]; then write_config; fi
+  if [[ "$answer" == [nN]* ]]; then write_config "$client_id" "$guild_id"; fi
 
   # View Channel, Send Messages, Embed Links, Read Message History (as in test-support.mjs).
   say "Öffne diesen Link im Browser und füge den Testbot zum Staging-Server hinzu:"
@@ -182,11 +189,11 @@ cmd_update() {
 
 [[ "$EUID" == 0 ]] || die "Bitte als root starten (sudo amazon-staging ...)."
 case "${1:-}" in
-  setup) cmd_setup "${2:-}" ;;
+  setup) shift; cmd_setup "$@" ;;
   update) cmd_update "${2:-}" ;;
   stop) require_setup; compose stop bot ;;
   start) require_setup; check_own_token; compose up -d --no-build bot ;;
   logs) require_setup; compose logs --tail=50 bot ;;
   status) require_setup; echo "Branch: $(cat "$STAGING_DIR/branch" 2>/dev/null || echo unbekannt)"; compose ps ;;
-  *) echo "Benutzung: amazon-staging setup | update [branch] | stop | start | logs | status"; exit 1 ;;
+  *) echo "Benutzung: amazon-staging setup [Application-ID Server-ID] [branch] | update [branch] | stop | start | logs | status"; exit 1 ;;
 esac
