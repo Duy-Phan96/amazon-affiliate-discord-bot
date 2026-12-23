@@ -12,7 +12,7 @@ function fixture(productMode = 'AFFILIATE', behavior = 'BUTTON') {
     getProductMode: vi.fn(() => productMode), isMarketplaceEnabled: vi.fn(() => true), getTag: vi.fn(() => 'test-21'),
     getGuild: vi.fn(() => ({ product_mode: productMode, link_mode: behavior, revision: 1, disclosure: '' })),
     listMarketplaces: vi.fn(() => [{ marketplace: 'DE', enabled: 1, onelink_enabled: 1 }]),
-    isLinkChannel: vi.fn((_g, c) => c === CHANNEL), isPostChannel: vi.fn((_g, c) => c === CHANNEL),
+    isLinkChannel: vi.fn((_g, c) => c === CHANNEL),
   };
   const reserved = new Set<string>();
   const deliveries = { reserve: vi.fn((_g, key) => { if (reserved.has(key)) return false; reserved.add(key); return true; }), sent: vi.fn(), unknown: vi.fn() };

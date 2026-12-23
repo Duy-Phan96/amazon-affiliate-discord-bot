@@ -55,3 +55,7 @@ Recurring schedules are still deferred. This programs branch must pass CI and li
 ## Queue categories (v0.5.0)
 
 Implemented without API: categories with their own channel, interval and Start / Pause, category management in `/amazon queue manage`, optional `category` in import files, and an import preview with confirmation. Covered by automated tests with a fake Discord client; a live Discord walkthrough is still open.
+
+## Simpler setup and queue manager (v0.6.0)
+
+Every setup step has Back / Continue, only relevant steps appear, new categories are set up in a guided flow, and missing channel permissions are named with instructions. Channels are chosen from the full server list; the saved channel list of v0.5.2 was removed, so there is no database change compared with v0.5.0. Covered by automated tests; the walkthrough on the staging server is still open.

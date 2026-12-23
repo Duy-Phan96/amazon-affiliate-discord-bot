@@ -55,16 +55,17 @@ Use one file per topic, for example `gaming.json` and `anime.json`. The file nam
 Every category has its own channel, interval and Start / Pause. A new category starts paused. Manage categories with `/amazon queue manage`:
 
 - the menu at the top selects the category
-- **New Category**, **Rename Category** and **Delete Category** manage it
+- **New Category** asks for name, channel and interval, one after the other
+- **More** contains **Rename** and **Delete**
 - deleting a category also deletes its pending posts, after a confirmation
 
-## Adding channels
+## Choosing a channel
 
-1. Go to the channel in Discord.
-2. Open `/amazon queue manage` there and press **📢 Channels**.
-3. Press **➕ Add this channel**.
+1. Press **📍 Channel** in `/amazon queue manage`.
+2. Choose a channel in the menu, or press **📍 Use this channel** for the one you are in.
+3. Press **Done**.
 
-The channel then appears in **Queue Settings** and in the import preview. **➕ Add this channel** inside Queue Settings also selects it for the open category. This never turns on replies to member links.
+A 🔒 means that the bot has no access yet. Select the channel to see which permissions are missing and how to add them. This never turns on replies to member links.
 
 ## Files without a category
 
@@ -108,9 +109,9 @@ Examples:
 
 You can also change the interval later from:
 
-`/amazon queue manage` → **Queue Settings**
+`/amazon queue manage` → **⏱️ Interval**
 
-Quick buttons are available for common intervals, plus a **Custom Interval** option.
+Quick buttons are available for common intervals, plus **Other…** for any whole number of hours.
 
 ## Affiliate links and marketplaces
 

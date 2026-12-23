@@ -4,8 +4,6 @@ import type { AffiliateTagRepository } from '../services/AmazonAffiliateService.
 import type { ProductLinkConfig } from '../services/ProductLinkService.js';
 import { UserInputError, validateSetup } from '../services/SetupValidation.js';
 import { AppDatabase } from '../persistence/Database.js';
-/** Discord select menus hold at most 25 options. */
-export const MAX_POST_CHANNELS = 25;
 export class ConfigRepository implements AffiliateTagRepository, ProductLinkConfig {
   constructor(private database: AppDatabase) {}
   ensureGuild(guildId: string) {
@@ -35,28 +33,6 @@ export class ConfigRepository implements AffiliateTagRepository, ProductLinkConf
   getGuild(guildId: string): GuildRow { this.ensureGuild(guildId); return this.database.db.prepare('SELECT * FROM guild_configs WHERE guild_id=?').get(guildId) as GuildRow; }
   listMarketplaces(guildId: string) { return this.database.db.prepare('SELECT marketplace,affiliate_tag,enabled,onelink_enabled FROM marketplace_configs WHERE guild_id=? ORDER BY marketplace').all(guildId) as MarketplaceRow[]; }
   listLinkChannels(guildId: string) { return this.database.db.prepare('SELECT channel_id FROM link_channels WHERE guild_id=? AND enabled=1').all(guildId) as { channel_id: string }[]; }
-  /**
-   * Channels offered for the operator's own posts: the ones added for posting plus the member-link channels from setup.
-   * Adding a posting channel never enables replies to member links; those only depend on link_channels.
-   */
-  listPostChannels(guildId: string) {
-    return this.database.db.prepare(`SELECT channel_id, max(added) AS added, max(linked) AS linked FROM (
-        SELECT channel_id, 1 AS added, 0 AS linked FROM post_channels WHERE guild_id=?
-        UNION ALL SELECT channel_id, 0, 1 FROM link_channels WHERE guild_id=? AND enabled=1
-      ) GROUP BY channel_id ORDER BY channel_id`).all(guildId, guildId) as { channel_id: string; added: number; linked: number }[];
-  }
-  isPostChannel(guildId: string, channelId: string) { return this.listPostChannels(guildId).some(row => row.channel_id === channelId); }
-  addPostChannel(guildId: string, channelId: string) {
-    const channels = this.listPostChannels(guildId);
-    if (channels.some(row => row.channel_id === channelId)) return;
-    if (channels.length >= MAX_POST_CHANNELS) throw new UserInputError(`At most ${MAX_POST_CHANNELS} channels can be saved. Remove one under Manage Channels first.`);
-    this.database.db.prepare('INSERT INTO post_channels(guild_id,channel_id,created_at) VALUES(?,?,?)').run(guildId, channelId, new Date().toISOString());
-  }
-  removePostChannel(guildId: string, channelId: string) {
-    const used = this.database.db.prepare('SELECT name FROM amazon_post_queues WHERE guild_id=? AND channel_id=?').all(guildId, channelId) as { name: string }[];
-    if (used.length) throw new UserInputError(`This channel is still used by: ${used.map(row => row.name).join(', ')}. Choose another channel for it in Queue Settings first.`);
-    this.database.db.prepare('DELETE FROM post_channels WHERE guild_id=? AND channel_id=?').run(guildId, channelId);
-  }
   saveSetup(guildId: string, config: SetupConfig, expectedRevision: number) {
     validateSetup(config);
     this.database.db.transaction(() => {

@@ -47,22 +47,19 @@ The recommended scheduling workflow is:
 
 `/amazon queue manage`
 
-The private dashboard provides, for the category selected at the top:
+The private dashboard shows one category and highlights the next useful button:
 
-- **Add Post**
-- **View Queue**
-- **Start / Pause**
-- **Queue Settings**
-- **Post Next**
-- **Channels**
-- **Refresh**
-- **New Category**, **Rename Category**, **Delete Category**
+- **Add Post**, **Posts**, **Start / Pause**, **Post Now**
+- **Channel**, **Interval**, **New Category**
+- **More**: rename or delete the category
+
+**New Category** is a short guided flow: name, channel, interval.
 
 **Categories** (for example Gaming or Anime) are separate queues. Each one has its own channel, interval and Start / Pause. Names are free to choose, a server can have up to 25, and new categories start paused. The default category is called **Standard**; it can be renamed but not deleted.
 
 Queued posts are stored in SQLite and survive bot or VPS restarts.
 
-**Channels:** open `/amazon queue manage` inside a channel and press **📢 Channels** → **➕ Add this channel**. Saved channels (up to 25) can be chosen for categories, imports, `/amazon post` and program posts. They are separate from the member link channels in `/amazon setup`: adding a posting channel never turns on replies to member links.
+**Channels:** the menu lists every text channel of the server, with the page of the current channel first. **📍 Use this channel** takes the channel you are in. Channels marked 🔒 are missing bot permissions; selecting one names the missing permissions and how to grant them. Choosing a posting channel never turns on replies to member links, which are configured in `/amazon setup`.
 
 Supported scheduling:
 
