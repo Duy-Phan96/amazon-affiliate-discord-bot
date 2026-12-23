@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChannelType } from 'discord.js';
+import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { ConfigRepository } from '../src/repositories/ConfigRepository.js';
 import { AppDatabase } from '../src/persistence/Database.js';
 import { AmazonPostQueueRepository } from '../src/repositories/AmazonPostQueueRepository.js';
@@ -187,18 +187,24 @@ describe('scheduler', () => {
 });
 
 describe('Discord flow', () => {
-  function app() {
+  function app(extraChannels: string[] = []) {
     const repo = new ConfigRepository(db);
     repo.saveSetup(GUILD, { productMode: 'AFFILIATE', marketplaces: ['US'], tags: { US: 'test-20' }, oneLinkDeclared: false, channels: [CH_A], linkMode: 'REPLY' }, repo.getGuild(GUILD).revision);
-    // CH_B is deliberately not enabled in /amazon setup; HIDDEN is a private channel the bot cannot see.
+    // CH_B is deliberately not enabled in /amazon setup; HIDDEN is a private channel, READ_ONLY only lets the bot read.
     const allowed = { has: () => true };
-    const client = { guilds: { fetch: async () => ({ channels: { fetch: async (id?: string) => id ? { name: `ch-${id[0]}` }
-      : new Map([CH_A, CH_B].map((c, n) => [c, { id: c, name: `ch-${n}`, type: ChannelType.GuildText, rawPosition: n }])) } }) }, channels: { fetch: async (id: string) => {
-      if (id === HIDDEN) throw Object.assign(new Error('Missing Access'), { code: 50001 });
-      return { id, type: ChannelType.GuildText, guildId: GUILD, permissionsFor: () => id === READ_ONLY ? { has: () => false } : allowed,
-        guild: { members: { fetchMe: async () => ({}), fetch: async () => ({ permissions: allowed }) } } };
-    } } };
-    const controller = new AmazonDiscordController(client as any, repo as any, {} as any, GUILD, undefined, queues) as any;
+    const readable: unknown[] = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory];
+    const permissionsFor = (id: string) => id === HIDDEN ? { has: () => false }
+      : id === READ_ONLY ? { has: (p: unknown) => (Array.isArray(p) ? p : [p]).every(flag => readable.includes(flag)) } : allowed;
+    const channel = (id: string) => ({ id, name: `ch-${id.slice(0, 1)}`, type: ChannelType.GuildText, guildId: GUILD, rawPosition: Number(id.slice(0, 1)), permissionsFor: () => permissionsFor(id),
+      guild: { members: { fetchMe: async () => ({}), fetch: async () => ({ permissions: allowed }) } } });
+    const client = { user: { id: '101010101010101010' },
+      guilds: { fetch: async () => ({ members: { fetchMe: async () => ({}) }, channels: { fetch: async () => new Map([CH_A, CH_B, HIDDEN, READ_ONLY, ...extraChannels].map(id => [id, channel(id)])) } }) },
+      channels: { fetch: async (id: string) => {
+        if (id === HIDDEN) throw Object.assign(new Error('Missing Access'), { code: 50001 });
+        return channel(id);
+      } } };
+    const scheduler = { runNow: vi.fn(async () => 'SENT') } as any;
+    const controller = new AmazonDiscordController(client as any, repo as any, {} as any, GUILD, undefined, queues, scheduler) as any;
     // Serialising runs discord.js' own validation (option counts, label lengths, default selections).
     const view = (payload: any) => ({ content: payload.content as string, rows: (payload.components ?? []).map((row: any) => row.toJSON().components) });
     const base = { guildId: GUILD, user: { id: USER }, memberPermissions: { has: () => true }, deferred: false, replied: false };
@@ -207,7 +213,7 @@ describe('Discord flow', () => {
       const i: any = { ...base, id: `i${Math.random()}`, customId, channelId: extra.channelId ?? CH_A, values: extra.values, update, reply, showModal,
         fields: { getTextInputValue: (key: string) => extra.fields?.[key] ?? '' },
         isChatInputCommand: () => false, isMessageComponent: () => !extra.fields, isModalSubmit: () => !!extra.fields, isFromMessage: () => true,
-        isButton: () => !extra.fields && !extra.values, isStringSelectMenu: () => !!extra.values && !customId.includes(':search'), isChannelSelectMenu: () => !!extra.values && customId.includes(':search'),
+        isButton: () => !extra.fields && !extra.values, isStringSelectMenu: () => !!extra.values && !customId.includes(':search:'), isChannelSelectMenu: () => !!extra.values && customId.includes(':search:'),
         deferUpdate: async () => { i.deferred = true; }, editReply: update };
       await controller.handle(i);
       if (showModal.mock.calls.length) return { modal: showModal.mock.calls[0][0].toJSON(), content: '', rows: [] };
@@ -220,9 +226,11 @@ describe('Discord flow', () => {
         channelId: CH_A, options: { getSubcommandGroup: () => sub === 'setup' ? null : 'queue', getSubcommand: () => sub, getAttachment: () => ({ size: 10, name, url: 'https://cdn.test/f' }) } });
       return view(reply.mock.calls[0][0]);
     };
-    return { press, command, repo };
+    return { press, command, repo, scheduler };
   }
   const find = (view: { rows: any[][] }, id: string) => view.rows.flat().find((c: any) => c.custom_id === id);
+  const label = (view: { rows: any[][] }, text: string) => view.rows.flat().find((c: any) => c.label?.includes(text));
+  const primary = (view: { rows: any[][] }) => view.rows.flat().filter((c: any) => c.type === 2 && c.style === 1).map((c: any) => c.label);
 
   it('old file: preview first, then import into the default category', async () => {
     const { press, command } = app();
@@ -268,84 +276,144 @@ describe('Discord flow', () => {
     expect(queues.findCategory(GUILD, 'Gaming')).toBeNull(); expect(queues.pending(GUILD)).toHaveLength(0);
   });
 
-  it('queue manager creates, configures, starts, renames and deletes a category', async () => {
+  it('a new category is set up in three steps and ends in the dashboard', async () => {
     const { press, command } = app();
-    const home = await command('manage');
-    expect(home.content).toContain('Category: **Standard**');
-    expect((await press('amazon:queue:category:new')).modal.custom_id).toBe('amazon:queue:category:new');
-    const settings = await press('amazon:queue:category:new', { fields: { name: 'Anime' } });
-    expect(settings.content).toContain('Queue Settings — Anime');
+    expect((await command('manage')).content).toContain('Standard');
+    expect((await press('amazon:queue:category:new')).modal).toMatchObject({ custom_id: 'amazon:queue:category:new', title: 'New category · Step 1 of 3' });
+    const channelStep = await press('amazon:queue:category:new', { fields: { name: 'Anime' } });
     const id = queues.findCategory(GUILD, 'Anime')!.id;
-    await press(`amazon:queue:settings:channel:${id}`, { values: [CH_B] });
-    await press(`amazon:queue:settings:12:${id}`);
-    queues.add(GUILD, USER, { url: url(1) }, id);
-    expect((await press(`amazon:queue:dashboard:toggle:${id}`)).content).toContain('Status: **Running**');
-    expect(queues.get(GUILD, id)).toMatchObject({ channel_id: CH_B, interval_hours: 12, enabled: 1 });
+    expect(channelStep.content).toContain('Step 2 of 3'); expect(label(channelStep, 'Continue').disabled).toBe(true);
+    const picked = await press(`amazon:queue:channel:pick:${id}-new-0`, { values: [CH_B] });
+    expect(picked.content).toContain(`Selected: <#${CH_B}>`); expect(label(picked, 'Continue').disabled).toBe(false);
+    const intervalStep = await press(label(picked, 'Continue').custom_id);
+    expect(intervalStep.content).toContain('Step 3 of 3');
+    await press(`amazon:queue:interval:h12:${id}-new`);
+    expect((await press(`amazon:queue:interval:custom:${id}-new`)).modal.custom_id).toBe(`amazon:queue:interval:custom:${id}-new`);
+    expect((await press(`amazon:queue:interval:custom:${id}-new`, { fields: { hours: '5' } })).content).toContain('every **5h**');
+    const done = await press(`amazon:queue:interval:done:${id}-new`);
+    expect(done.content).toContain('Category ready'); expect(done.content).toContain('Anime');
+    expect(queues.get(GUILD, id)).toMatchObject({ channel_id: CH_B, interval_hours: 5, enabled: 0 });
     expect(queues.get(GUILD)).toMatchObject({ channel_id: null, interval_hours: 24, enabled: 0 });
-    expect((await press(`amazon:queue:category:rename:${id}`, { fields: { name: 'Manga' } })).content).toContain('Category: **Manga**');
-    expect((await press(`amazon:queue:dashboard:view:${id}`)).content).toContain('Pending: **1**');
+  });
+
+  it('the dashboard highlights only the next useful button', async () => {
+    const { press, command, scheduler } = app();
+    const home = await command('manage'); const id = queues.get(GUILD)!.id;
+    expect(primary(home)).toEqual(['📍 Channel']); expect(label(home, 'Start').disabled).toBe(true); expect(label(home, 'Post Now').disabled).toBe(true);
+    await press(`amazon:queue:channel:pick:${id}-edit-0`, { values: [CH_B] });
+    expect(primary(await press(`amazon:queue:channel:done:${id}-edit-0`))).toEqual(['➕ Add Post']);
+    queues.add(GUILD, USER, { url: url(1) });
+    const ready = await press(`amazon:queue:dashboard:refresh:${id}`);
+    expect(primary(ready)).toEqual(['▶ Start']);
+    expect((await press(`amazon:queue:dashboard:next:${id}`)).content).toContain(`Published in <#${CH_B}>`);
+    expect(scheduler.runNow).toHaveBeenCalledWith(GUILD, id);
+    const running = await press(`amazon:queue:dashboard:toggle:${id}`);
+    expect(running.content).toContain('**Running**'); expect(primary(running)).toEqual([]);
+  });
+
+  it('renames and deletes a category under More', async () => {
+    const { press } = app();
+    const id = queues.createCategory(GUILD, USER, 'Anime').id; queues.add(GUILD, USER, { url: url(1) }, id);
+    expect(label(await press(`amazon:queue:dashboard:more:${id}`), 'Delete').disabled).toBe(false);
+    expect(label(await press(`amazon:queue:dashboard:more:${queues.get(GUILD)!.id}`), 'Delete').disabled).toBe(true);
+    expect((await press(`amazon:queue:category:rename:${id}`, { fields: { name: 'Manga' } })).content).toContain('Manga');
+    expect((await press(`amazon:queue:dashboard:view:${id}`)).content).toContain('**1** posts waiting');
     expect((await press(`amazon:queue:category:delete:${id}`)).content).toContain('**1 pending posts**');
     expect(queues.get(GUILD, id)).not.toBeNull();
-    expect((await press(`amazon:queue:category:confirmdelete:${id}`)).content).toContain('Category: **Standard**');
+    expect((await press(`amazon:queue:category:confirmdelete:${id}`)).content).toContain('Standard');
     expect(queues.get(GUILD, id)).toBeNull();
     expect((await press(`amazon:queue:dashboard:refresh:${id}`)).content).toContain('no longer exists');
   });
 
-  it('Add this channel saves the current channel and selects it for the category, without enabling member replies', async () => {
-    const { press, repo } = app();
-    const id = queues.createCategory(GUILD, USER, 'Anime').id;
-    const select = `amazon:queue:settings:channel:${id}`;
-    const values = (view: any) => find(view, select).options.map((o: any) => o.value);
-    expect(values(await press(`amazon:queue:dashboard:settings:${id}`))).toEqual([CH_A]);
-    const added = await press(`amazon:queue:settings:current:${id}`, { channelId: CH_B });
-    expect(added.content).toContain(`Channel: <#${CH_B}>`); expect(values(added).sort()).toEqual([CH_A, CH_B]);
-    expect(queues.get(GUILD, id)!.channel_id).toBe(CH_B);
-    expect(repo.isPostChannel(GUILD, CH_B)).toBe(true); expect(repo.isLinkChannel(GUILD, CH_B)).toBe(false);
-  });
-
-  it('manages the channel list and rejects channels without permissions', async () => {
-    const { press, repo } = app();
+  it('shows every channel, marks locked ones and explains the missing permissions', async () => {
+    const { press, repo, scheduler } = app();
     const id = queues.getOrCreate(GUILD, USER).id;
-    expect((await press(`amazon:queue:channels:home:${id}`)).content).toContain(`<#${CH_A}> · from /amazon setup`);
-    expect((await press(`amazon:queue:channels:add:${id}`, { channelId: HIDDEN })).content).toContain('cannot see this channel');
-    expect((await press(`amazon:queue:channels:search:${id}`, { values: [READ_ONLY] })).content).toContain('Send Messages');
-    expect(repo.listPostChannels(GUILD)).toHaveLength(1);
-    const added = await press(`amazon:queue:channels:search:${id}`, { values: [CH_B] });
-    expect(find(added, `amazon:queue:channels:remove:${id}`).options.map((o: any) => o.value)).toEqual([CH_B]);
-    queues.updateSettings(GUILD, USER, CH_B, 24);
-    expect((await press(`amazon:queue:channels:remove:${id}`, { values: [CH_B] })).content).toContain('still used by: Standard');
-    queues.updateSettings(GUILD, USER, null, 24);
-    expect((await press(`amazon:queue:channels:remove:${id}`, { values: [CH_B] })).content).toContain('was removed');
-    expect(repo.isPostChannel(GUILD, CH_B)).toBe(false);
+    const view = await press(`amazon:queue:channel:open:${id}-edit`);
+    expect(find(view, `amazon:queue:channel:pick:${id}-edit-0`).options.map((o: any) => o.label)).toEqual(['# ch-3', '# ch-4', '🔒 ch-6', '🔒 ch-7']);
+    const readOnly = await press(`amazon:queue:channel:pick:${id}-edit-0`, { values: [READ_ONLY] });
+    expect(readOnly.content).toContain('Missing: **Send Messages, Embed Links**'); expect(readOnly.content).toContain('Edit Channel → Permissions'); expect(readOnly.content).toContain('<@101010101010101010>');
+    expect((await press(`amazon:queue:channel:here:${id}-edit-0`, { channelId: HIDDEN })).content).toContain('Missing: **View Channel**');
+    expect(queues.get(GUILD, id)!.channel_id).toBeNull();
+    await press(`amazon:queue:channel:here:${id}-edit-0`, { channelId: CH_B });
+    expect(queues.get(GUILD, id)!.channel_id).toBe(CH_B); expect(repo.isLinkChannel(GUILD, CH_B)).toBe(false);
+    // Losing access later must not cost a post: neither Start nor Post Now touch the queue.
+    queues.updateSettings(GUILD, USER, READ_ONLY, 24); queues.add(GUILD, USER, { url: url(1) });
+    for (const action of ['toggle', 'next']) expect((await press(`amazon:queue:dashboard:${action}:${id}`)).content).toContain('has no access');
+    expect(scheduler.runNow).not.toHaveBeenCalled(); expect(queues.get(GUILD, id)!.enabled).toBe(0); expect(queues.pending(GUILD)).toHaveLength(1);
   });
 
-  it('saves at most 25 channels and keeps them when setup is saved again', async () => {
-    const { repo } = app();
-    for (let n = 0; n < 24; n++) repo.addPostChannel(GUILD, `8000000000000000${String(n).padStart(2, '0')}`);
-    expect(() => repo.addPostChannel(GUILD, CH_B)).toThrow(/At most 25/);
-    repo.saveSetup(GUILD, { productMode: 'BASIC', marketplaces: ['US'], tags: {}, oneLinkDeclared: false, channels: [CH_A], linkMode: 'OFF' }, repo.getGuild(GUILD).revision);
-    expect(repo.listPostChannels(GUILD)).toHaveLength(25);
+  it('large servers: opens the page of the current channel and pages through all others', async () => {
+    const { press, command } = app(Array.from({ length: 60 }, (_, n) => `8${String(n).padStart(17, '0')}`));
+    const id = queues.getOrCreate(GUILD, USER).id;
+    const last = `8${'59'.padStart(17, '0')}`;
+    const view = await press(`amazon:queue:channel:open:${id}-edit`, { channelId: last });
+    const menu = (v: any) => v.rows.flat().find((c: any) => c.custom_id?.includes(':channel:pick:'));
+    expect(menu(view).placeholder).toContain('page 3 of 3'); expect(menu(view).options.some((o: any) => o.value === last)).toBe(true);
+    const seen = new Set<string>();
+    for (const page of [0, 1, 2]) for (const o of menu(await press(`amazon:queue:channel:page:${id}-edit-${page}`)).options) seen.add(o.value);
+    expect(seen.size).toBe(64);
+    expect((await press(`amazon:queue:channel:search:${id}-edit-0`, { values: [last] })).content).toContain(`Selected: <#${last}>`);
+    const preview = await command('import', { category: 'Anime', posts: [post(1)] });
+    expect(preview.rows).toHaveLength(5);
+    expect(find(await press('amazon:import:imp1:channel_next'), 'amazon:import:imp1:channel').placeholder).toContain('page 2 of 3');
   });
 
   it('import can use the current channel', async () => {
     const { press, command } = app();
     await command('import', { category: 'Anime', posts: [post(1)] });
-    expect((await press('amazon:import:imp1:addchannel', { channelId: CH_B })).content).toContain(`Channel: <#${CH_B}>`);
+    expect((await press('amazon:import:imp1:here', { channelId: CH_B })).content).toContain(`Channel: <#${CH_B}>`);
     await press('amazon:import:imp1:save');
     expect(queues.findCategory(GUILD, 'Anime')!.channel_id).toBe(CH_B);
   });
 
-  it('every setup step explains what to do, and saving names the next steps', async () => {
+  it('setup: choosing never jumps ahead, every step has Continue, and only needed steps appear', async () => {
     const { press, command, repo } = app();
     const run = (action: string, extra = {}) => press(`amazon:setup:imp1:${action}`, extra);
-    const steps = [await command('setup'), await run('mode', { values: ['AFFILIATE'] }), await run('marketplaces', { values: ['US'] }),
-      await run('tags', { fields: { US: 'test-20' } }), await run('onelink_no'), await run('current_channel', { channelId: CH_B })];
-    steps.push(await run('channels_continue'));
-    for (const step of steps) { expect(step.content).toContain('**What to do:**'); expect(step.content.length).toBeLessThan(2000); }
-    expect(steps[5].content).toContain(`<#${CH_B}>`);
-    expect((await run('behavior', { values: ['OFF'] })).content).toContain('Nothing is saved yet');
-    expect((await run('save')).content).toContain('What to do next');
-    expect(repo.isLinkChannel(GUILD, CH_B)).toBe(true);
+    const isStep = (view: any, n: number, of: number) => { expect(view.content).toContain(`Step ${n} of ${of}**`); expect(view.content.length).toBeLessThan(2000); expect(label(view, n === of ? 'Save' : 'Continue')).toBeDefined(); return view; };
+    isStep(await command('setup'), 1, 7);
+    isStep(await run('mode', { values: ['BASIC'] }), 1, 5);
+    isStep(await run('mode', { values: ['AFFILIATE'] }), 1, 7);
+    isStep(await run('next_mode'), 2, 7);
+    isStep(await run('marketplaces', { values: ['US', 'DE'] }), 2, 7);
+    const tags = isStep(await run('next_marketplaces'), 3, 7);
+    expect(tags.content).toContain('Amazon.de: _missing_'); expect(label(tags, 'Continue').disabled).toBe(true);
+    expect((await run('next_tags')).content).toContain('every store first');
+    expect(label(isStep(await run('tags', { fields: { US: 'test-20', DE: 'test-21' } }), 3, 7), 'Continue').disabled).toBe(false);
+    isStep(await run('next_tags'), 4, 7); isStep(await run('onelink', { values: ['YES'] }), 4, 7);
+    isStep(await run('next_onelink'), 5, 7); isStep(await run('behavior', { values: ['REPLY'] }), 5, 7);
+    isStep(await run('next_behavior'), 6, 7);
+    expect((await run('channels', { values: [READ_ONLY] })).content).toContain('has no access');
+    expect(isStep(await run('current_channel', { channelId: CH_B }), 6, 7).content).toContain(`<#${CH_B}>`);
+    isStep(await run('next_channels'), 7, 7);
+    isStep(await run('back_review'), 6, 7);
+    expect((await run('back_review')).content).toContain('no longer current');
+    await run('next_channels');
+    const saved = await run('save');
+    expect(saved.content).toContain('Setup saved'); expect(primary(saved)).toEqual(['📁 Create Category']);
+    expect(repo.isLinkChannel(GUILD, CH_B)).toBe(true); expect(repo.getTag(GUILD, 'DE')).toBe('test-21');
+  });
+
+  it('first setup: nothing is preselected, and silent mode needs no channel', async () => {
+    const { press, command, repo } = app();
+    db.db.exec('DELETE FROM marketplace_configs; DELETE FROM link_channels; DELETE FROM guild_configs;');
+    const run = (action: string, extra = {}) => press(`amazon:setup:imp1:${action}`, extra);
+    expect(label(await command('setup'), 'Continue').disabled).toBe(true);
+    await run('mode', { values: ['BASIC'] });
+    expect(label(await run('next_mode'), 'Continue').disabled).toBe(true);
+    await run('marketplaces', { values: ['US'] });
+    expect((await run('next_marketplaces')).content).toContain('Step 3 of 4');
+    expect((await run('next_behavior')).content).toContain('Is everything correct?');
+    await run('save');
+    expect(repo.getGuild(GUILD)).toMatchObject({ product_mode: 'BASIC', link_mode: 'OFF' }); expect(repo.listLinkChannels(GUILD)).toEqual([]);
+    expect(repo.isMarketplaceEnabled(GUILD, 'US')).toBe(true);
+  });
+
+  it('a post needs only a link: empty text uses the automatic copy', async () => {
+    const { press } = app(); const id = queues.getOrCreate(GUILD, USER).id;
+    const { modal } = await press(`amazon:queue:dashboard:add:${id}`);
+    expect((await press(modal.custom_id, { fields: { url: url(1), body: '', name: 'Mouse' } })).content).toContain('Mouse');
+    expect((await press(modal.custom_id.replace(':details', ':save'))).content).toContain('Post added');
+    expect(queues.pending(GUILD)[0]).toMatchObject({ style: 'AUTO', body: null, title: 'Mouse' });
   });
 
   it('new post editor saves into the selected category; old buttons without category use the default', async () => {

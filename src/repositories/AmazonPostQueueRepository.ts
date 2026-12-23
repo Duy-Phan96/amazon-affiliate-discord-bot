@@ -146,7 +146,7 @@ export class AmazonPostQueueRepository {
 
   resume(guildId: string, nextRunAt: number, queueId?: number): AmazonQueueRow {
     const queue = this.get(guildId, queueId);
-    if (!queue || !queue.channel_id) throw new UserInputError('Choose a posting channel in Queue Settings first.');
+    if (!queue || !queue.channel_id) throw new UserInputError('Choose a channel for this category first.');
     this.database.db.prepare('UPDATE amazon_post_queues SET enabled=1,next_run_at=?,updated_at=? WHERE id=?')
       .run(nextRunAt, new Date().toISOString(), queue.id);
     return this.getById(queue.id);
