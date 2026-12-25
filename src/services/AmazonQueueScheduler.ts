@@ -6,6 +6,7 @@ import { ConfigRepository } from '../repositories/ConfigRepository.js';
 import { DeliveryRepository } from '../repositories/DeliveryRepository.js';
 import { ProductLinkService } from './ProductLinkService.js';
 import { buildQuickProductPresentation, buildSmartAutoCopy } from './ProductUrlPresentation.js';
+import { LinkPreviewGuard } from './LinkPreviewGuard.js';
 import { AffiliateMarkdownRenderer } from './AffiliateMarkdownRenderer.js';
 
 const DISCLOSURE = '#ad · Affiliate link';
@@ -23,6 +24,7 @@ export class AmazonQueueScheduler {
     private queues: AmazonPostQueueRepository,
     private deliveries: DeliveryRepository,
     private now = () => Date.now(),
+    private previews = new LinkPreviewGuard(),
   ) {
     this.links = new ProductLinkService(config);
   }
@@ -133,6 +135,7 @@ export class AmazonQueueScheduler {
       const message = await channel.send(payload);
       this.deliveries.sent(guildId, eventId, message.id);
       this.queues.markSent(item.id);
+      void this.previews.ensure(message, payload.content, result.url);
     } catch {
       this.deliveries.unknown(guildId, eventId);
       this.queues.markUnknown(item.id);

@@ -18,6 +18,7 @@ import { AmazonProgramLinkService } from '../services/AmazonProgramLinkService.j
 import { ProgramTemplateRenderer } from '../services/ProgramTemplateRenderer.js';
 import { AmazonProgramTemplateRepository, type AmazonProgramTemplateRow } from '../repositories/AmazonProgramTemplateRepository.js';
 import { paginateChannelChoices, type ChannelChoicePage } from '../services/ChannelPagination.js';
+import { LinkPreviewGuard } from '../services/LinkPreviewGuard.js';
 import { buildQuickProductPresentation, buildSmartAutoCopy, inferProductTitleFromAmazonUrl } from '../services/ProductUrlPresentation.js';
 import { AmazonPostQueueRepository, type QueueItemStyle } from '../repositories/AmazonPostQueueRepository.js';
 import { AmazonQueueScheduler } from '../services/AmazonQueueScheduler.js';
@@ -86,6 +87,7 @@ export class AmazonDiscordController {
   private programPosts = new DraftStore<ProgramPostData>();
   private queueDrafts = new DraftStore<QueueDraftData>();
   private queueImports = new DraftStore<QueueImportData>();
+  private previews = new LinkPreviewGuard();
   private links: ProductLinkService;
   private programLinks: AmazonProgramLinkService;
   private programRenderer = new ProgramTemplateRenderer();
@@ -191,6 +193,7 @@ export class AmazonDiscordController {
       try {
         const message = await channel.send(payload);
         this.deliveries.sent(guildId, eventId, message.id);
+        void this.previews.ensure(message, payload.content, result.url);
       } catch {
         this.deliveries.unknown(guildId, eventId);
         throw new UserInputError('Delivery could not be confirmed. Check this channel before retrying; the bot will not automatically resend.');

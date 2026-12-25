@@ -577,6 +577,8 @@ Public affiliate posts use the short disclosure:
 
 **Own posts** (queue, `/amazon post`, auto posts) never show the raw affiliate URL. They carry promo text, the **View on Amazon** button and one small masked link line (`-# 🛒 [Amazon](…)`) so Discord still builds its preview with the product picture. Standalone lines like `👉 {affiliate_link}` are dropped because the button is the call to action; inside a sentence the placeholder becomes `**[See price & reviews on Amazon](…)**`, inside `[text]({affiliate_link})` the plain URL is used. If OneLink is declared for the marketplace in `/amazon setup`, the link line reads `🌍 Opens your local Amazon store`. The disclosure is always the last line.
 
+**Product preview check:** Discord loads the preview from Amazon itself, and Amazon sometimes answers with a generic page (card “Amazon / Amazon”). After each own post the bot checks the preview for up to about 45 seconds. If it is generic or missing, the bot edits the link line to an equivalent product URL (same marketplace, ASIN and tracking ID) so Discord loads it again, at most twice. If only the generic card remains, the bot hides it; text and button stay. A picture cannot be guaranteed without the Creators API. The log event `link_preview` shows the result.
+
 **Replies to member links** (setup step 5, `OFF` / `BUTTON` / `REPLY`) are separate: they only answer untagged Amazon links that members post in configured channels. `BUTTON` replies with a short text and the button, `REPLY` with a clickable text link. Replies suppress their own preview because the member's message already shows one.
 
 The operator should also keep the required Amazon Associate statement clearly associated with the relevant site/server/account:
